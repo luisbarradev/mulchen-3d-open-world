@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { getAssetLoader } from './AssetLoader.js';
 import { stylizeGLBMaterials } from './ToonShaderSystem.js';
 import { mergeStaticModel, freezeStaticSubtree } from './MeshOptimizer.js';
 
@@ -76,9 +76,9 @@ const HERO_LANDMARKS = [
     id: 'casa_esquina_durazno_araucarias',
     name: 'Casa Esquina Durazno/Salmón (Condell esq. Las Araucarias)',
     glb: '/models/casa_esquina_durazno_araucarias.glb',
-    x: 680.83,
-    z: 927.82,
-    rotYDeg: -17.28, // North side facing South toward Condell
+    x: 692.5,
+    z: 931.0,
+    rotYDeg: -17.28, // North side facing South toward Condell (NE corner, clear of Las Araucarias)
     clearRadius: 10.5,
     halfW: 4.75,
     halfD: 4.25,
@@ -183,7 +183,11 @@ export class CalleCondellStreetSystem {
             const mx = cx + nx * depthMid;
             const mz = cz + nz * depthMid;
 
-            if (!this._isBlocked(cx, cz, halfW, placed) && !this._isBlocked(mx, mz, halfW, placed)) {
+            if (
+              !this._isBlocked(cx, cz, halfW, placed) &&
+              !this._isBlocked(mx, mz, halfW, placed) &&
+              !this.world.isFootprintOnDrivableRoad(cx, cz, halfW, depthMid, rotY, 0.7)
+            ) {
               const lot = {
                 x: cx,
                 z: cz,
@@ -316,7 +320,7 @@ export class CalleCondellStreetSystem {
   }
 
   async load() {
-    const loader = new GLTFLoader();
+    const loader = getAssetLoader();
     const { villa2pLots, trad1pLots } = this._buildArchetypeLots();
 
     await Promise.all([

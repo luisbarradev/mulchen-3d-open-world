@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { getAssetLoader } from './AssetLoader.js';
 import { makeToonMaterial, stylizeGLBMaterials } from './ToonShaderSystem.js';
 import { mergeStaticModel } from './MeshOptimizer.js';
 
@@ -82,6 +81,16 @@ export class TrafficSystem {
     this._lodPaintMats = [0xd8dde3, 0x3b4856, 0x993838, 0x2c4a6b, 0x6b7075, 0xc9b89e].map(
       (hex) => new THREE.MeshStandardMaterial({ color: hex, roughness: 0.55, metalness: 0.25 })
     );
+
+    // Pre-allocate a single shared SpotLight pair for whichever traffic car the player drives
+    // (avoids adding new SpotLights at runtime, which triggers full-scene WebGL shader recompilation!)
+    this._sharedSpotL = new THREE.SpotLight(0xfde3d0, 0, 58, Math.PI / 5, 0.45, 1.3);
+    this._sharedTargetL = new THREE.Object3D();
+    this._sharedSpotL.target = this._sharedTargetL;
+    this._sharedSpotR = new THREE.SpotLight(0xfde3d0, 0, 58, Math.PI / 5, 0.45, 1.3);
+    this._sharedTargetR = new THREE.Object3D();
+    this._sharedSpotR.target = this._sharedTargetR;
+    this.group.add(this._sharedSpotL, this._sharedTargetL, this._sharedSpotR, this._sharedTargetR);
   }
 
   async init(initialFocusPos = { x: 0, z: 0 }) {
@@ -226,8 +235,7 @@ export class TrafficSystem {
   }
 
   async _loadCarTemplates() {
-    const loader = new GLTFLoader();
-    loader.setMeshoptDecoder(MeshoptDecoder);
+    const loader = getAssetLoader();
 
     const results = await Promise.allSettled(
       CAR_CATALOG.map(
@@ -299,12 +307,25 @@ export class TrafficSystem {
     rawScene.position.z -= center.z;
     rawScene.position.y -= box.min.y;
 
-    // Apply PBR audit, enable shadows, and merge meshes by material to cut per-car draw calls 5-10x
+    // Apply PBR audit, enable shadows, and guard against invisible/over-transparent/untextured car materials
     stylizeGLBMaterials(wrapper);
+    this._fixCarMaterials(spec.id, wrapper);
     wrapper.traverse((child) => {
-      if (child.isMesh) {
-        child.castShadow = true;
-        child.receiveShadow = true;
+      if (!child.isMesh) return;
+      child.castShadow = true;
+      child.receiveShadow = true;
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      for (const m of mats) {
+        if (!m) continue;
+        // Guard against transmission or near-zero opacity making car parts invisible
+        if (m.transparent && m.opacity < 0.28 && !m.alphaMap) {
+          m.opacity = 0.42;
+          m.needsUpdate = true;
+        }
+        if (m.transparent && m.opacity >= 0.95 && !m.alphaMap) {
+          m.transparent = false;
+          m.needsUpdate = true;
+        }
       }
     });
 
@@ -314,6 +335,22 @@ export class TrafficSystem {
       freezeMatrices: true,
     });
 
+    // Verify merged bounding box is valid (non-zero & finite) so a bad mesh never produces an invisible car
+    mergedCar.updateMatrixWorld(true);
+    const mergedBox = new THREE.Box3().setFromObject(mergedCar);
+    const mergedSize = new THREE.Vector3();
+    mergedBox.getSize(mergedSize);
+    if (
+      !isFinite(mergedSize.x) ||
+      !isFinite(mergedSize.y) ||
+      !isFinite(mergedSize.z) ||
+      mergedSize.z < 1.0 ||
+      mergedSize.y < 0.4
+    ) {
+      console.warn(`[TrafficSystem] Modelo ${spec.id} resultó con bounds inválidos; usando fallback.`);
+      return this._createFallbackTemplate('#4b5563', spec.length);
+    }
+
     return {
       id: spec.id,
       weight: spec.weight,
@@ -322,6 +359,58 @@ export class TrafficSystem {
       width: Math.min(2.3, Math.max(1.5, finalSize.x)),
       height: finalSize.y,
     };
+  }
+
+  /**
+   * Repairs broken/missing material colors on specific third-party car GLBs
+   * (e.g. chevrolet-corsa exports all parts as pure white, hyundai-ix35 has placeholder neon RGB colors).
+   */
+  _fixCarMaterials(carId, root) {
+    if (carId === 'chevrolet-corsa') {
+      const corsaPaint = new THREE.Color('#2c4a6b'); // Authentic Chilean metallic navy-slate
+      root.traverse((child) => {
+        if (!child.isMesh || !child.material) return;
+        const m = child.material.clone();
+        const mn = (m.name || '').toLowerCase();
+        if (mn.includes('tire')) {
+          m.color.set('#1c1e22'); m.roughness = 0.9; m.metalness = 0.0;
+        } else if (mn.includes('wheel') || mn.includes('hub') || mn.includes('disc') || mn.includes('logo')) {
+          m.color.set('#bfc4cc'); m.roughness = 0.28; m.metalness = 0.82;
+        } else if (mn.includes('interior') || mn.includes('chassis') || mn.includes('shifter') || mn.includes('spring') || mn.includes('upperarm') || mn.includes('caliper')) {
+          m.color.set('#22262c'); m.roughness = 0.78; m.metalness = 0.25;
+        } else if (mn.includes('cupper')) {
+          m.color.set('#7a5b3e'); m.roughness = 0.5; m.metalness = 0.6;
+        } else {
+          // Body panels (Bootok, Doorrfok, Mala, Meshpart, Part, Tenth, Union)
+          m.color.copy(corsaPaint); m.roughness = 0.34; m.metalness = 0.45;
+        }
+        m.needsUpdate = true;
+        child.material = m;
+      });
+    } else if (carId === 'hyundai-ix35') {
+      root.traverse((child) => {
+        if (!child.isMesh || !child.material) return;
+        const m = child.material.clone();
+        const mn = (m.name || '').toLowerCase();
+        if (mn === 'tucson') {
+          m.color.set('#8f1d24'); m.roughness = 0.32; m.metalness = 0.48;
+        } else if (mn === 'tucson_glass') {
+          m.color.set('#1e2c3a'); m.roughness = 0.08; m.metalness = 0.15; m.transparent = true; m.opacity = 0.72;
+        } else if (mn === 'mirror') {
+          m.color.set('#cfd4dc'); m.roughness = 0.12; m.metalness = 0.9;
+        } else if (mn === 'tucson_text') {
+          m.color.set('#d5dae0'); m.roughness = 0.25; m.metalness = 0.85;
+        } else if (mn.includes('leather')) {
+          m.color.set('#2e2824'); m.roughness = 0.85; m.metalness = 0.0;
+        } else if (mn === 'frontlights') {
+          m.color.set('#e8e4d8'); m.roughness = 0.15; m.metalness = 0.1;
+        } else if (mn.includes('rearlights')) {
+          m.color.set('#8b1218'); m.roughness = 0.2; m.metalness = 0.1;
+        }
+        m.needsUpdate = true;
+        child.material = m;
+      });
+    }
   }
 
   _createFallbackTemplate(colorHex, length = 4.2) {
@@ -518,6 +607,9 @@ export class TrafficSystem {
     const py = this.world.getElevation(px, pz) + 0.06;
 
     v.root.position.set(px, py, pz);
+    v.root.visible = true;
+    if (v.modelClone) v.modelClone.visible = true;
+    if (v.lodProxy) v.lodProxy.visible = false;
     v.yaw = Math.atan2(edge.ux, edge.uz);
     v.speed = edge.speedLimit * v.speedFactor * 0.7;
     v.stoppedTimer = 0;
@@ -601,7 +693,7 @@ export class TrafficSystem {
     let bestDSq = maxDist * maxDist;
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];
-      if (v.playerControlled) continue;
+      if (v.playerControlled || !v.root.visible) continue;
       const dx = v.root.position.x - pos.x;
       const dz = v.root.position.z - pos.z;
       const dSq = dx * dx + dz * dz;
@@ -627,28 +719,15 @@ export class TrafficSystem {
     if (v.modelClone) v.modelClone.visible = true;
     if (v.lodProxy) v.lodProxy.visible = false;
 
-    if (!v.spotL) {
-      const halfW = v.width * 0.34;
-      const halfL = v.length * 0.5 + 0.05;
-      const spotL = new THREE.SpotLight(0xfde3d0, 0, 58, Math.PI / 5, 0.45, 1.3);
-      spotL.position.set(-halfW, 0.72, halfL);
-      const tL = new THREE.Object3D();
-      tL.position.set(-0.8, 0.1, halfL + 16);
-      v.bodyPivot.add(tL);
-      spotL.target = tL;
-      v.bodyPivot.add(spotL);
-
-      const spotR = new THREE.SpotLight(0xfde3d0, 0, 58, Math.PI / 5, 0.45, 1.3);
-      spotR.position.set(halfW, 0.72, halfL);
-      const tR = new THREE.Object3D();
-      tR.position.set(0.8, 0.1, halfL + 16);
-      v.bodyPivot.add(tR);
-      spotR.target = tR;
-      v.bodyPivot.add(spotR);
-
-      v.spotL = spotL;
-      v.spotR = spotR;
-    }
+    const halfW = v.width * 0.34;
+    const halfL = v.length * 0.5 + 0.05;
+    this._sharedSpotL.position.set(-halfW, 0.72, halfL);
+    this._sharedTargetL.position.set(-0.8, 0.1, halfL + 16);
+    this._sharedSpotR.position.set(halfW, 0.72, halfL);
+    this._sharedTargetR.position.set(0.8, 0.1, halfL + 16);
+    v.bodyPivot.add(this._sharedSpotL, this._sharedTargetL, this._sharedSpotR, this._sharedTargetR);
+    v.spotL = this._sharedSpotL;
+    v.spotR = this._sharedSpotR;
     v.setLights(this.isNight);
     return v;
   }
@@ -663,6 +742,13 @@ export class TrafficSystem {
     v.speed = 0;
     v.braking = false;
     v.setLights(false);
+    if (v.spotL === this._sharedSpotL) {
+      this._sharedSpotL.intensity = 0;
+      this._sharedSpotR.intensity = 0;
+      this.group.add(this._sharedSpotL, this._sharedTargetL, this._sharedSpotR, this._sharedTargetR);
+      v.spotL = null;
+      v.spotR = null;
+    }
   }
 
   getVehicleExitPosition(v, world) {
@@ -789,7 +875,7 @@ export class TrafficSystem {
 
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];
-      if (v === ignoreVehicle || v.playerControlled) continue;
+      if (v === ignoreVehicle || v.playerControlled || !v.root.visible) continue;
       const vx = v.root.position.x;
       const vz = v.root.position.z;
       const minDist = radius + v.radius;
@@ -852,10 +938,11 @@ export class TrafficSystem {
       }
 
       // Distance-based visibility, LOD proxy swap, and shadow culling
-      const isVisible = distFocusSq < 190 * 190;
+      // Keep visibility radius > despawnRadius (240m) so active cars never become invisible obstacles
+      const isVisible = distFocusSq < 260 * 260;
       if (v.root.visible !== isVisible) v.root.visible = isVisible;
 
-      const useHighLOD = isVisible && distFocusSq < 85 * 85;
+      const useHighLOD = isVisible && distFocusSq < 95 * 95;
       if (v.modelClone && v.modelClone.visible !== useHighLOD) {
         v.modelClone.visible = useHighLOD;
         if (v.lodProxy) v.lodProxy.visible = isVisible && !useHighLOD;

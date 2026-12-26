@@ -4,6 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Mulchén Open World — 3D 1:1</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Oswald:wght@600;700&family=UnifrakturMaguntia&display=swap"
+    rel="stylesheet"
+  />
   <link rel="stylesheet" href="/style.css" />
   <script type="importmap">
     {
@@ -17,102 +23,226 @@
 <body>
   <div id="canvas-container"></div>
 
-  <!-- Main Menu / Loading Overlay -->
+  <!-- GTA San Andreas–Style Loading Screen -->
   <div id="loading-screen">
-    <div class="loading-card">
-      <div class="badge-1to1">MUNDO ABIERTO 1:1 · UTM 18S · BIOBÍO, CHILE</div>
-      <h1>MULCHÉN <span class="accent-title">3D</span></h1>
-      <p class="subtitle">Explora una recreación estilizada a escala real de Mulchén con sus 384 calles reales, relieve topográfico, 34 hitos arquitectónicos y parques 1:1.</p>
-      <div class="progress-bar">
-        <div id="loading-fill"></div>
+    <div id="gta-stage" class="gta-stage"></div>
+
+    <!-- Top-Right Iconic Location Stamp -->
+    <div class="gta-loc-badge">
+      <div class="gta-loc-kicker">MULCHÉN · BIOBÍO · ESCALA 1:1</div>
+      <div id="gta-loc-title" class="gta-loc-title">PLAZA DE ARMAS</div>
+      <div id="gta-loc-sub" class="gta-loc-sub">Centro Histórico · Mulchén</div>
+    </div>
+
+    <!-- Bottom-Left Classic GTA San Andreas Logo -->
+    <div class="gta-brand">
+      <div class="gta-brand-sub">MUNDO ABIERTO · UTM 18S</div>
+      <div class="gta-brand-main">MULCHÉN</div>
+      <div class="gta-brand-script">San Bureo</div>
+    </div>
+
+    <!-- Bottom-Right GTA Loading Bar & Action -->
+    <div class="gta-footer">
+      <div class="gta-controls-row">
+        <button id="gta-audio-btn" class="gta-audio-btn" type="button" title="Activar / silenciar música de carga">
+          🔊 MÚSICA
+        </button>
+        <div id="gta-slide-dots" class="gta-slide-dots" aria-label="Postales de Mulchén"></div>
       </div>
-      <div id="loading-status">Inicializando sistema geográfico UTM 18S...</div>
+
+      <div class="gta-progress-row">
+        <div id="gta-spinner" class="gta-spinner" aria-hidden="true"></div>
+        <div class="gta-progress-col">
+          <div id="loading-status">Inicializando sistema geográfico UTM 18S...</div>
+          <div class="progress-bar">
+            <div id="loading-fill"></div>
+          </div>
+        </div>
+      </div>
+
       <div id="menu-actions" class="menu-actions hidden">
-        <button id="start-btn" class="btn-primary">Explorar Mulchén</button>
+        <button id="start-btn" class="gta-play-btn">EXPLORAR MULCHÉN</button>
       </div>
     </div>
   </div>
 
-  <!-- Pause & Settings Menu (Esc) -->
+  <!-- GTA-Style Full Pause Menu (Esc) -->
   <div id="pause-modal" class="hidden">
-    <div class="pause-card">
-      <div class="pause-header">
-        <div>
-          <h2>PAUSA Y AJUSTES</h2>
-          <p>Mulchén Open World · Escala Real 1:1</p>
+    <div class="pause-shell">
+      <header class="pause-topbar">
+        <div class="pause-brand">
+          <span class="pause-brand-main">MULCHÉN</span>
+          <span class="pause-brand-script">San Bureo</span>
         </div>
-        <button id="resume-btn" class="btn-primary btn-sm">Continuar</button>
+        <nav class="pause-tabs" role="tablist">
+          <button class="pause-tab active" data-tab="resumen" type="button">RESUMEN</button>
+          <button class="pause-tab" data-tab="ajustes" type="button">AJUSTES</button>
+          <button class="pause-tab" data-tab="controles" type="button">CONTROLES</button>
+        </nav>
+        <button id="resume-btn" class="gta-action-btn" type="button">CONTINUAR</button>
+      </header>
+
+      <div class="pause-body">
+        <!-- Tab 1: Resumen -->
+        <section class="pause-panel active" data-panel="resumen">
+          <div class="pause-summary-grid">
+            <div class="pause-stat-card">
+              <div class="pause-stat-label">UBICACIÓN ACTUAL</div>
+              <div class="pause-stat-val" id="pause-loc-val">Plaza de Armas de Mulchén</div>
+              <div class="pause-stat-sub" id="pause-near-val">Ilustre Municipalidad de Mulchén</div>
+            </div>
+            <div class="pause-stat-card">
+              <div class="pause-stat-label">ESTRELLAS DEL BUREO</div>
+              <div class="pause-stat-val gold" id="pause-stars-val">★ 0 / 12</div>
+              <div class="pause-stat-sub">Coleccionables repartidos por la ciudad</div>
+            </div>
+            <div class="pause-stat-card">
+              <div class="pause-stat-label">HITOS DESCUBIERTOS</div>
+              <div class="pause-stat-val" id="pause-hitos-val">0 / 34</div>
+              <div class="pause-stat-sub">Plazas, edificios públicos y patrimonio</div>
+            </div>
+          </div>
+
+          <div class="pause-quick-actions">
+            <button id="pause-open-map-btn" class="pause-menu-btn primary" type="button">
+              <span>🗺️ ABRIR MAPA DE MULCHÉN</span>
+              <kbd>M</kbd>
+            </button>
+            <button id="pause-skins-btn" class="pause-menu-btn" type="button">
+              <span>👮 SKINS CARABINEROS DE CHILE</span>
+              <kbd>K</kbd>
+            </button>
+            <button id="pause-airfield-btn" class="pause-menu-btn" type="button">
+              <span>✈️ VIAJAR AL AERÓDROMO LOS ACACIOS</span>
+              <kbd>P</kbd>
+            </button>
+            <button id="pause-road-btn" class="pause-menu-btn" type="button">
+              <span>📍 REAPARECER EN CALLE CERCANA</span>
+              <kbd>R</kbd>
+            </button>
+          </div>
+        </section>
+
+        <!-- Tab 2: Ajustes -->
+        <section class="pause-panel" data-panel="ajustes">
+          <div class="settings-grid">
+            <label class="setting-row">
+              <span>Sonido Ambiente y Efectos</span>
+              <input type="checkbox" id="opt-audio" class="game-toggle" checked />
+            </label>
+            <label class="setting-row">
+              <span>Música de Exploración</span>
+              <input type="checkbox" id="opt-music" class="game-toggle" checked />
+            </label>
+            <label class="setting-row">
+              <span>Ciclo Automático Día / Noche</span>
+              <input type="checkbox" id="opt-cycle" class="game-toggle" />
+            </label>
+            <div class="setting-row">
+              <span>Clima en Mulchén</span>
+              <button id="opt-weather-btn" class="btn-secondary" type="button">Despejado</button>
+            </div>
+            <div class="setting-row">
+              <span>Hora del Día</span>
+              <button id="opt-time-btn" class="btn-secondary" type="button">HORA DORADA</button>
+            </div>
+            <div class="setting-row">
+              <span>Skin del Personaje</span>
+              <button id="opt-skin-btn" class="btn-secondary" type="button">Carabinero Clásico</button>
+            </div>
+            <label class="setting-row subtle-row">
+              <span>Mostrar Diagnóstico Técnico (FPS)</span>
+              <input type="checkbox" id="opt-perf" class="game-toggle" />
+            </label>
+          </div>
+        </section>
+
+        <!-- Tab 3: Controles -->
+        <section class="pause-panel" data-panel="controles">
+          <div class="controls-columns">
+            <div class="controls-group">
+              <h3>MOVIMIENTO Y ACCIÓN</h3>
+              <div class="ctrl-line"><kbd>W A S D</kbd><span>Caminar / Conducir</span></div>
+              <div class="ctrl-line"><kbd>Shift</kbd><span>Correr / Turbo</span></div>
+              <div class="ctrl-line"><kbd>E</kbd><span>Subir o bajar de vehículo / avión / cañón</span></div>
+              <div class="ctrl-line"><kbd>F</kbd><span>Hablar con vecinos de Mulchén</span></div>
+              <div class="ctrl-line"><kbd>Espacio</kbd><span>Freno de mano / Disparar cañón</span></div>
+            </div>
+            <div class="controls-group">
+              <h3>MUNDO Y CÁMARA</h3>
+              <div class="ctrl-line"><kbd>Ratón</kbd><span>Arrastrar para rotar cámara · Rueda zoom</span></div>
+              <div class="ctrl-line"><kbd>C</kbd><span>Cambiar ángulo de cámara</span></div>
+              <div class="ctrl-line"><kbd>M</kbd><span>Abrir mapa completo y viaje rápido</span></div>
+              <div class="ctrl-line"><kbd>K</kbd><span>Selector de Skins (Carabineros / PDI / Ejército)</span></div>
+              <div class="ctrl-line"><kbd>L</kbd><span>Encender / apagar luces del vehículo</span></div>
+              <div class="ctrl-line"><kbd>T</kbd> / <kbd>G</kbd><span>Cambiar hora del día / clima</span></div>
+              <div class="ctrl-line"><kbd>Esc</kbd><span>Abrir o cerrar menú de pausa</span></div>
+            </div>
+          </div>
+        </section>
       </div>
-      <div class="settings-grid">
-        <label class="setting-row">
-          <span>Sonido Ambiente y Efectos</span>
-          <input type="checkbox" id="opt-audio" checked />
-        </label>
-        <label class="setting-row">
-          <span>Música Original de Exploración</span>
-          <input type="checkbox" id="opt-music" checked />
-        </label>
-        <label class="setting-row">
-          <span>Ciclo Automático Día / Noche</span>
-          <input type="checkbox" id="opt-cycle" />
-        </label>
-        <label class="setting-row">
-          <span>Mostrar Diagnóstico FPS / Draw Calls</span>
-          <input type="checkbox" id="opt-perf" checked />
-        </label>
-        <div class="setting-row">
-          <span>Clima Actual</span>
-          <button id="opt-weather-btn" class="btn-secondary">Despejado</button>
-        </div>
-        <div class="setting-row">
-          <span>Hora del Día</span>
-          <button id="opt-time-btn" class="btn-secondary">DÍA</button>
-        </div>
-      </div>
+
+      <footer class="pause-footer">
+        <span><kbd>Esc</kbd> Volver al juego</span>
+        <span>Mulchén · Biobío · Mundo Abierto</span>
+      </footer>
     </div>
   </div>
 
-  <!-- HUD -->
-  <div id="hud" class="hidden">
-    <!-- Top Left: Location, Street, Altitude & Exploration -->
-    <div class="hud-top-left">
-      <div class="location-card">
-        <div class="loc-row">
-          <span class="mode-pill" id="mode-pill">A PIE</span>
-          <span class="time-pill" id="time-pill">DÍA</span>
-          <span class="weather-pill" id="weather-pill">Despejado</span>
-          <span class="gps-coords" id="gps-coords">-37.72003, -72.24429 · 130m</span>
+  <!-- Carabineros & Character Skins Modal (K) -->
+  <div id="skins-modal" class="hidden">
+    <div class="skins-card">
+      <div class="skins-header">
+        <div>
+          <h2>SKINS · CARABINEROS DE CHILE</h2>
+          <p>Elige tu uniforme o personaje · Presiona <kbd>K</kbd> o <kbd>Esc</kbd> para cerrar</p>
         </div>
-        <div class="street-name" id="street-name">Plaza de Armas de Mulchén</div>
-        <div class="landmark-near" id="landmark-near">Ilustre Municipalidad de Mulchén</div>
+        <button id="close-skins-btn" class="btn-primary btn-sm" type="button">Listo</button>
       </div>
+      <div id="skins-grid" class="skins-grid"></div>
+    </div>
+  </div>
 
-      <div class="progress-pills">
-        <span class="stat-pill" id="discovered-badge">🏛️ 0 / 34 Hitos</span>
-        <span class="stat-pill star" id="stars-badge">★ 0 / 12 Estrellas</span>
-        <span class="stat-pill subtle" id="stream-badge">3D: 0 / 34</span>
+  <!-- Game HUD (GTA Open-World Layout) -->
+  <div id="hud" class="hidden">
+    <!-- Top Center: GTA Discovery / Achievement Banner -->
+    <div id="landmark-toast" class="hidden"></div>
+
+    <!-- Top Right: Clean Game Status, Stars & Discoveries -->
+    <div class="hud-top-right">
+      <div class="hud-status-strip">
+        <span class="mode-pill" id="mode-pill">A PIE</span>
+        <span class="time-pill" id="time-pill">HORA DORADA</span>
+        <span class="weather-pill" id="weather-pill">Despejado</span>
       </div>
+      <div class="hud-counters">
+        <button class="hud-counter skin-pill" id="hud-skins-btn" type="button" title="Cambiar Skin (K)">👮 SKINS</button>
+        <span class="hud-counter star" id="stars-badge">★ 0 / 12</span>
+        <span class="hud-counter" id="discovered-badge">🏛 0 / 34</span>
+      </div>
+      <div id="perf-badge" class="perf-badge hidden">60 FPS</div>
+    </div>
 
+    <!-- Bottom Left: Iconic GTA Radar Minimap & Active Waypoint -->
+    <div class="hud-bottom-left">
       <div id="waypoint-banner" class="waypoint-banner hidden">
         <span id="waypoint-text">Ruta: ...</span>
         <button id="clear-waypoint-btn" title="Quitar ruta">✕</button>
       </div>
-    </div>
-
-    <!-- Top Right: Minimap & Perf -->
-    <div class="hud-top-right">
       <div class="minimap-wrap" id="minimap-wrap" title="Click o presiona M para mapa completo">
         <canvas id="minimap-canvas" width="212" height="212"></canvas>
         <div class="minimap-north">N</div>
-        <div class="minimap-hint">[M] Mapa 1:1</div>
+        <div class="minimap-hint">M</div>
       </div>
-      <div id="perf-badge" class="perf-badge">60 FPS · 0 calls</div>
+      <div class="hud-micro-hints">
+        <span><kbd>M</kbd> MAPA</span>
+        <span><kbd>K</kbd> SKINS</span>
+        <span><kbd>Esc</kbd> PAUSA</span>
+      </div>
     </div>
 
-    <!-- Bottom Center: Discovery Toast, Dialogue & Interaction Prompt -->
+    <!-- Bottom Center: Dialogue & Interaction Prompt -->
     <div class="hud-bottom-center">
-      <div id="landmark-toast" class="hidden"></div>
-
       <div id="dialogue-box" class="dialogue-box hidden">
         <div class="dialogue-header">
           <strong id="dlg-name">Don Mateo</strong>
@@ -120,7 +250,7 @@
           <span class="dlg-page" id="dlg-page">1 / 3</span>
         </div>
         <p id="dlg-text"></p>
-        <div class="dialogue-hint">Presiona <kbd>F</kbd> o <kbd>Espacio</kbd> para continuar · <kbd>Esc</kbd> cerrar</div>
+        <div class="dialogue-hint"><kbd>F</kbd> Continuar · <kbd>Esc</kbd> Cerrar</div>
       </div>
 
       <div id="interact-prompt" class="hidden">
@@ -128,54 +258,46 @@
       </div>
     </div>
 
-    <!-- Bottom Left: Controls -->
-    <div class="hud-bottom-left">
-      <div class="controls-bar">
-        <span><kbd>WASD</kbd> Mover</span>
-        <span><kbd>Shift</kbd> Turbo</span>
-        <span><kbd>E</kbd> Auto/Avión</span>
-        <span><kbd>P</kbd> Ir al Avión</span>
-        <span><kbd>F</kbd> Hablar</span>
-        <span><kbd>C</kbd> Cámara</span>
-        <span><kbd>M</kbd> Mapa</span>
-        <span><kbd>T</kbd> Hora</span>
-        <span><kbd>G</kbd> Clima</span>
-        <span><kbd>Esc</kbd> Pausa</span>
-      </div>
-    </div>
-
-    <!-- Bottom Right: Speedometer & Camera -->
+    <!-- Bottom Right: GTA Zone Name, Speedometer & Camera -->
     <div class="hud-bottom-right">
       <div id="speedo-panel" class="speedo-panel hidden">
-        <div class="speed-value" id="speed-value">0</div>
-        <div class="speed-unit">KM/H</div>
+        <div class="speed-readout">
+          <span class="speed-value" id="speed-value">0</span>
+          <span class="speed-unit">KM/H</span>
+        </div>
         <div class="speed-meta">
           <span id="gear-label">MARCHA N</span>
           <span id="lights-label">LUCES OFF</span>
         </div>
       </div>
-      <div id="camera-badge" class="camera-badge">Cámara: 3ra Persona</div>
+
+      <div class="zone-banner">
+        <div class="street-name" id="street-name">Plaza de Armas de Mulchén</div>
+        <div class="landmark-near" id="landmark-near">Ilustre Municipalidad de Mulchén</div>
+      </div>
+
+      <div id="camera-badge" class="camera-badge">C · 3ra Persona</div>
     </div>
   </div>
 
-  <!-- Full-Screen Interactive 1:1 Map Modal -->
+  <!-- Full-Screen Interactive Game Map Modal (M) -->
   <div id="fullmap-modal" class="hidden">
     <div class="fullmap-shell">
       <div class="fullmap-sidebar">
         <div class="sidebar-header">
           <div>
-            <h2>Mapa 1:1 de Mulchén</h2>
-            <p>UTM 18S · 34 modelos 3D reales</p>
+            <h2>MAPA DE MULCHÉN</h2>
+            <p>Haz clic en cualquier lugar para viaje rápido</p>
           </div>
           <button id="close-map-btn" title="Cerrar (M / Esc)">✕</button>
         </div>
-        <input type="text" id="map-search" placeholder="Buscar lugar, colegio, supermercado..." />
+        <input type="text" id="map-search" placeholder="Buscar plaza, edificio, barrio..." />
         <div class="filter-chips" id="filter-chips">
           <button class="chip active" data-cat="all">Todos</button>
           <button class="chip" data-cat="parque">Parques</button>
           <button class="chip" data-cat="publico">Públicos</button>
           <button class="chip" data-cat="patrimonio">Patrimonio</button>
-          <button class="chip" data-cat="supermercado">Supermercados</button>
+          <button class="chip" data-cat="supermercado">Comercio</button>
           <button class="chip" data-cat="colegio">Colegios</button>
         </div>
         <div id="landmark-list" class="landmark-list"></div>
@@ -183,10 +305,10 @@
       <div class="fullmap-canvas-area">
         <canvas id="fullmap-canvas"></canvas>
         <div class="fullmap-toolbar">
-          <span>Arrastra para mover · Rueda para zoom · Click en el mapa para viaje rápido</span>
+          <span>Arrastra para mover · Rueda para zoom · Clic en el mapa para viaje rápido</span>
           <div style="display:flex;gap:8px;">
-            <button id="airfield-map-btn" class="btn-secondary">✈️ Ir al Avión (Los Acacios)</button>
-            <button id="recenter-map-btn" class="btn-secondary">Centrar en Jugador</button>
+            <button id="airfield-map-btn" class="btn-secondary">✈️ Aeródromo Los Acacios</button>
+            <button id="recenter-map-btn" class="btn-secondary">Centrar Jugador</button>
           </div>
         </div>
       </div>

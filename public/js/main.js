@@ -4,11 +4,14 @@ import { PlayerCharacter, DrivableCar } from './entities.js';
 import { MapUI } from './mapUI.js';
 import { EnvironmentSystem } from './systems/EnvironmentSystem.js';
 import { PBRRenderPipeline, auditSceneMaterials } from './systems/PBRRenderPipeline.js';
+import { initAssetLoader } from './systems/AssetLoader.js';
 import { NPCSystem } from './systems/NPCSystem.js';
 import { TrafficSystem } from './systems/TrafficSystem.js';
 import { AircraftSystem, AIRFIELD_POS } from './systems/AircraftSystem.js';
 import { ExplorationSystem } from './systems/ExplorationSystem.js';
 import { AudioManager } from './systems/AudioManager.js';
+import { LoadingScreen } from './systems/LoadingScreen.js';
+import { SkinSystem, PLAYER_SKINS } from './systems/SkinSystem.js';
 
 const CAMERA_MODES = ['3ra Persona', 'Capó / 1ra Persona', 'Aérea'];
 
@@ -18,6 +21,7 @@ class MulchenGame {
     this.keys = {};
     this.started = false;
     this.paused = false;
+    this.skinsOpen = false;
     this.isDriving = false;
     this.activeCar = null; // Points to either this.car or any taken-over TrafficSystem vehicle!
     this.activePlane = null;
@@ -35,7 +39,7 @@ class MulchenGame {
     this.minimapTimer = 0;
     this.fpsFrames = 0;
     this.fpsAccum = 0;
-    this.showPerf = true;
+    this.showPerf = false;
     this._camTarget = new THREE.Vector3();
     this._camLook = new THREE.Vector3();
 
@@ -56,6 +60,8 @@ class MulchenGame {
     this.aircraft = new AircraftSystem(this.scene, this.world);
     this.exploration = new ExplorationSystem(this.scene, this.world.geo, this.world.registry);
     this.audio = new AudioManager();
+    this.loadingScreen = new LoadingScreen();
+    this.skinSystem = new SkinSystem();
 
     this.mapUI = new MapUI(
       this.world,
@@ -65,6 +71,7 @@ class MulchenGame {
 
     this._initInput();
     this._initPauseUI();
+    this._initSkinsUI();
     this.clock = new THREE.Clock();
     this._boot();
   }
@@ -73,16 +80,21 @@ class MulchenGame {
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(0xdfbfa0, 0.00048);
 
-    this.camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.25, 2600);
+    this.camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.25, 6500);
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
+    this._shadowTimer = 0;
+    this._lastShadowPos = new THREE.Vector3(Infinity, Infinity, Infinity);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.container.appendChild(this.renderer.domElement);
+    initAssetLoader(this.renderer);
 
     window.addEventListener('resize', () => {
       if (this.pipeline) {
@@ -103,6 +115,7 @@ class MulchenGame {
     const optPerf = document.getElementById('opt-perf');
     const optWeatherBtn = document.getElementById('opt-weather-btn');
     const optTimeBtn = document.getElementById('opt-time-btn');
+    const optSkinBtn = document.getElementById('opt-skin-btn');
 
     resumeBtn.addEventListener('click', () => this.setPaused(false));
     optAudio.addEventListener('change', (e) => this.audio.setEnabled(e.target.checked));
@@ -113,6 +126,10 @@ class MulchenGame {
     optPerf.addEventListener('change', (e) => {
       this.showPerf = e.target.checked;
       document.getElementById('perf-badge').classList.toggle('hidden', !this.showPerf);
+      if (this.pipeline?.gui) {
+        if (this.showPerf) this.pipeline.gui.show();
+        else this.pipeline.gui.hide();
+      }
     });
     optWeatherBtn.addEventListener('click', () => {
       const w = this.cycleWeather();
@@ -122,10 +139,45 @@ class MulchenGame {
       const t = this.cycleTime();
       optTimeBtn.textContent = t;
     });
+    optSkinBtn?.addEventListener('click', () => {
+      this.setPaused(false);
+      this.setSkinsOpen(true);
+    });
 
     document.getElementById('clear-waypoint-btn').addEventListener('click', () => {
       this.exploration.clearWaypoint();
       document.getElementById('waypoint-banner').classList.add('hidden');
+    });
+
+    // GTA Pause Menu tabs
+    const tabs = document.querySelectorAll('.pause-tab');
+    const panels = document.querySelectorAll('.pause-panel');
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const target = tab.dataset.tab;
+        tabs.forEach((t) => t.classList.toggle('active', t === tab));
+        panels.forEach((p) => p.classList.toggle('active', p.dataset.panel === target));
+      });
+    });
+
+    // Pause Quick Actions
+    document.getElementById('pause-open-map-btn')?.addEventListener('click', () => {
+      this.setPaused(false);
+      this.mapUI.open(this.getActivePosition());
+    });
+    document.getElementById('pause-skins-btn')?.addEventListener('click', () => {
+      this.setPaused(false);
+      this.setSkinsOpen(true);
+    });
+    document.getElementById('pause-airfield-btn')?.addEventListener('click', () => {
+      this.setPaused(false);
+      this.teleportTo(AIRFIELD_POS.x + 26, AIRFIELD_POS.z + 6, 'Aeródromo Cerro Los Acacios (Villa La Granja)');
+    });
+    document.getElementById('pause-road-btn')?.addEventListener('click', () => {
+      this.setPaused(false);
+      const pos = this.getActivePosition();
+      const roadPt = this.world.getNearestRoadPoint(pos.x, pos.z);
+      this.teleportTo(roadPt.x, roadPt.z, 'Calle más cercana');
     });
   }
 
@@ -135,6 +187,88 @@ class MulchenGame {
     if (flag) {
       document.getElementById('opt-weather-btn').textContent = this.env.getWeatherName();
       document.getElementById('opt-time-btn').textContent = this.env.getTimeName();
+      const optSkinBtn = document.getElementById('opt-skin-btn');
+      if (optSkinBtn) optSkinBtn.textContent = this.skinSystem.getSkinMeta(this.player.activeSkinId).name;
+      const locVal = document.getElementById('pause-loc-val');
+      const nearVal = document.getElementById('pause-near-val');
+      const starsVal = document.getElementById('pause-stars-val');
+      const hitosVal = document.getElementById('pause-hitos-val');
+      if (locVal) locVal.textContent = document.getElementById('street-name')?.textContent || 'Mulchén';
+      if (nearVal) nearVal.textContent = document.getElementById('landmark-near')?.textContent || '';
+      if (starsVal) starsVal.textContent = document.getElementById('stars-badge')?.textContent || '★ 0 / 12';
+      if (hitosVal) {
+        const raw = document.getElementById('discovered-badge')?.textContent || '0 / 34';
+        hitosVal.textContent = raw.replace(/^[^\d]+/, '');
+      }
+    }
+  }
+
+  _initSkinsUI() {
+    const modal = document.getElementById('skins-modal');
+    const closeBtn = document.getElementById('close-skins-btn');
+    const hudBtn = document.getElementById('hud-skins-btn');
+
+    closeBtn?.addEventListener('click', () => this.setSkinsOpen(false));
+    hudBtn?.addEventListener('click', () => this.setSkinsOpen(!this.skinsOpen));
+    modal?.addEventListener('click', (e) => {
+      if (e.target === modal) this.setSkinsOpen(false);
+    });
+
+    this._renderSkinsGrid();
+  }
+
+  setSkinsOpen(flag) {
+    this.skinsOpen = flag;
+    document.getElementById('skins-modal')?.classList.toggle('hidden', !flag);
+    if (flag) {
+      this.keys = {};
+      this.isPointerDragging = false;
+      this._renderSkinsGrid();
+    }
+  }
+
+  _renderSkinsGrid() {
+    const grid = document.getElementById('skins-grid');
+    if (!grid) return;
+    grid.innerHTML = '';
+
+    for (const skin of PLAYER_SKINS) {
+      const isActive = this.player.activeSkinId === skin.id;
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `skin-card${isActive ? ' active' : ''}`;
+      card.dataset.skinId = skin.id;
+
+      const thumbHtml = skin.thumbUrl
+        ? `<img class="skin-thumb" src="${skin.thumbUrl}" alt="${skin.name}" loading="lazy" />`
+        : `<div class="skin-thumb-placeholder">🧭</div>`;
+
+      card.innerHTML = `
+        <span class="skin-tag">${skin.tag}</span>
+        <div class="skin-thumb-wrap">${thumbHtml}</div>
+        <div class="skin-name">${skin.name}</div>
+        <div class="skin-sub">${skin.subtitle}</div>
+        ${isActive ? '<div class="skin-active-badge">✓ Equipada</div>' : ''}
+      `;
+
+      card.addEventListener('click', async () => {
+        if (this.player.activeSkinId === skin.id) return;
+        card.classList.add('loading');
+        try {
+          const meta = await this.player.setSkin(skin.id, this.skinSystem);
+          if (meta) {
+            this.showToast(`👮 Skin equipada: ${meta.name}`);
+            this._renderSkinsGrid();
+          }
+        } catch (err) {
+          console.error('[Skins] Error cargando skin:', skin.id, err);
+          this.showToast(`Error al cargar skin ${skin.name}`);
+        } finally {
+          card.classList.remove('loading');
+        }
+      });
+
+      grid.appendChild(card);
     }
   }
 
@@ -161,12 +295,17 @@ class MulchenGame {
       }
 
       if (e.code === 'Escape') {
-        if (this.mapUI.isOpen) this.mapUI.close();
+        if (this.skinsOpen) this.setSkinsOpen(false);
+        else if (this.mapUI.isOpen) this.mapUI.close();
         else if (this.activeCannon) this.toggleVehicle();
         else this.setPaused(!this.paused);
         return;
       }
-      if (this.paused) return;
+      if (e.code === 'KeyK' && !this.paused && !this.mapUI.isOpen) {
+        this.setSkinsOpen(!this.skinsOpen);
+        return;
+      }
+      if (this.paused || this.skinsOpen) return;
 
       if (this.activeCannon && e.code === 'Space') {
         e.preventDefault();
@@ -210,7 +349,7 @@ class MulchenGame {
 
     const el = this.renderer.domElement;
     el.addEventListener('mousedown', (e) => {
-      if (!this.started || this.mapUI.isOpen || this.paused) return;
+      if (!this.started || this.mapUI.isOpen || this.paused || this.skinsOpen) return;
       this.isPointerDragging = true;
       this.lastPointer = { x: e.clientX, y: e.clientY };
     });
@@ -231,7 +370,7 @@ class MulchenGame {
     el.addEventListener(
       'wheel',
       (e) => {
-        if (!this.started || this.mapUI.isOpen || this.paused) return;
+        if (!this.started || this.mapUI.isOpen || this.paused || this.skinsOpen) return;
         this.camDistance = Math.max(3.5, Math.min(48, this.camDistance + e.deltaY * 0.015));
       },
       { passive: true }
@@ -239,13 +378,17 @@ class MulchenGame {
   }
 
   async _boot() {
+    const bootStart = performance.now();
+    const MIN_LOADING_MS = 8500;
     const fill = document.getElementById('loading-fill');
     const status = document.getElementById('loading-status');
     const menuActions = document.getElementById('menu-actions');
     const startBtn = document.getElementById('start-btn');
 
     await this.world.init((pct, text) => {
-      fill.style.width = `${pct}%`;
+      // Scale initial world load into 0%..65% so cinematic GTA loading steps fill the rest smoothly
+      const scaled = Math.min(65, Math.round(pct * 0.65));
+      fill.style.width = `${scaled}%`;
       status.textContent = text;
     });
 
@@ -260,8 +403,13 @@ class MulchenGame {
     this.npcSystem.spawnAll((x, z) => this.world.getElevation(x, z));
     this.exploration.spawnCollectibles((x, z) => this.world.getElevation(x, z));
 
+    // Load saved/default player skin (Carabinero Clásico by default)
+    this.player.setSkin(this.skinSystem.currentSkinId, this.skinSystem).catch((err) => {
+      console.warn('[Skins] Fallback a skin original:', err);
+    });
+
     // Load 3D car models and spawn city traffic along Mulchén's road graph
-    fill.style.width = '96%';
+    fill.style.width = '72%';
     status.textContent = 'Cargando flota de vehículos 3D y tráfico urbano...';
     await this.traffic.init(spawnRoad);
 
@@ -275,16 +423,48 @@ class MulchenGame {
     document.getElementById('time-pill').textContent = this.env.getTimeName();
     document.getElementById('weather-pill').textContent = this.env.getWeatherName();
 
-    fill.style.width = '100%';
-    status.textContent = '¡Mulchén 1:1 listo! 384 calles, 1.772 pasos peatonales y 27 hitos 3D.';
-    menuActions.classList.remove('hidden');
+    // Give the GTA San Andreas loading sequence extra breathing room (~8.5s total)
+    const remainingMs = Math.max(0, MIN_LOADING_MS - (performance.now() - bootStart));
+    if (remainingMs > 300) {
+      const gtaStages = [
+        { pct: 79, text: 'Preparando Plaza de Armas y centro histórico...' },
+        { pct: 86, text: 'Sincronizando Convento San Francisco y Cerro...' },
+        { pct: 93, text: 'Cargando Población Villa La Granja y barrios...' },
+        { pct: 98, text: 'Afinando iluminación de hora dorada en el Biobío...' },
+      ];
+      const stepDelay = remainingMs / gtaStages.length;
+      for (const st of gtaStages) {
+        fill.style.width = `${st.pct}%`;
+        status.textContent = st.text;
+        await new Promise((r) => setTimeout(r, stepDelay));
+      }
+    }
 
-    startBtn.addEventListener('click', () => {
+    const osmCount = this.world.osmCity?.data?.buildings?.length || 0;
+    fill.style.width = '100%';
+    status.textContent = `¡Mulchén 1:1 listo! 387 calles, 48 hitos y ${osmCount.toLocaleString('es-CL')} edificios.`;
+    menuActions.classList.remove('hidden');
+    this.loadingScreen.setReady();
+
+    const beginGame = () => {
+      if (this.started) return;
       this.audio.init();
-      document.getElementById('loading-screen').classList.add('hidden');
+      this.loadingScreen.dismiss();
       document.getElementById('hud').classList.remove('hidden');
       this.started = true;
-    });
+    };
+
+    startBtn.addEventListener('click', beginGame);
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        if (!this.started && (e.code === 'Enter' || e.code === 'Space')) {
+          e.preventDefault();
+          beginGame();
+        }
+      },
+      { once: false }
+    );
 
     // Stream 27 real Blender 3D landmarks asynchronously
     const streamBadge = document.getElementById('stream-badge');
@@ -297,9 +477,19 @@ class MulchenGame {
         };
       }
     };
-    this.world.streamLandmarks((loaded, total) => {
-      streamBadge.textContent = loaded >= total ? `3D: ${loaded} / ${total} ✓` : `3D: ${loaded} / ${total}...`;
-    });
+    this.world
+      .streamLandmarks((loaded, total) => {
+        if (streamBadge) {
+          streamBadge.textContent = loaded >= total ? `3D: ${loaded} / ${total} ✓` : `3D: ${loaded} / ${total}...`;
+        }
+      })
+      .then(() => {
+        // Log full Three.js render & memory stats once all landmarks, streets & OSM city are loaded
+        setTimeout(() => {
+          console.log('[Mulchén 3D] renderer.info.render:', { ...this.renderer.info.render });
+          console.log('[Mulchén 3D] renderer.info.memory:', { ...this.renderer.info.memory });
+        }, 500);
+      });
 
     this.animate();
   }
@@ -425,7 +615,7 @@ class MulchenGame {
 
   cycleCamera() {
     this.camMode = (this.camMode + 1) % CAMERA_MODES.length;
-    document.getElementById('camera-badge').textContent = `Cámara: ${CAMERA_MODES[this.camMode]}`;
+    document.getElementById('camera-badge').textContent = `C · ${CAMERA_MODES[this.camMode]}`;
   }
 
   setWaypoint(wx, wz, label) {
@@ -452,7 +642,10 @@ class MulchenGame {
       this.activePlane.roll = 0;
       this.activePlane._applyOrientation();
     } else if (this.isDriving && this.activeCar) {
-      this.activeCar.position.set(wx, gy + 0.06, wz);
+      // Snap driving fast-travel cleanly onto the nearest paved street (never inside building facades!)
+      const carPt = this.world.getNearestRoadPoint(wx, wz);
+      const cy = this.world.getElevation(carPt.x, carPt.z);
+      this.activeCar.position.set(carPt.x, cy + 0.06, carPt.z);
       this.activeCar.speed = 0;
     } else {
       this.player.position.set(wx, topY, wz);
@@ -612,14 +805,20 @@ class MulchenGame {
   _updateHUD(dt) {
     const pos = this.getActivePosition();
 
-    // Performance diagnostics (FPS + Draw Calls)
+    // Performance diagnostics (FPS + Draw Calls + Triangles + VRAM Geometries/Textures)
     this.fpsFrames++;
     this.fpsAccum += dt;
     if (this.fpsAccum >= 0.5) {
       const fps = Math.round(this.fpsFrames / this.fpsAccum);
-      const calls = this.renderer.info.render.calls;
+      const { calls, triangles } = this.renderer.info.render;
+      const { geometries, textures } = this.renderer.info.memory;
       if (this.showPerf) {
-        document.getElementById('perf-badge').textContent = `${fps} FPS · ${calls} calls`;
+        const trisLabel =
+          triangles >= 1_000_000
+            ? `${(triangles / 1_000_000).toFixed(2)}M`
+            : `${Math.round(triangles / 1000)}k`;
+        document.getElementById('perf-badge').textContent =
+          `${fps} FPS · ${calls} calls · ${trisLabel} tris · ${geometries} geo · ${textures} tex`;
       }
       this.fpsFrames = 0;
       this.fpsAccum = 0;
@@ -696,9 +895,12 @@ class MulchenGame {
     this.hudTimer += dt;
     if (this.hudTimer >= 0.2) {
       this.hudTimer = 0;
-      const gps = this.world.gpsFromXZ(pos.x, pos.z);
-      const alt = Math.round(this.world.getAltitudeASL(pos.x, pos.z));
-      document.getElementById('gps-coords').textContent = `${gps.lat.toFixed(5)}, ${gps.lon.toFixed(5)} · ${alt}m`;
+      const gpsEl = document.getElementById('gps-coords');
+      if (gpsEl) {
+        const gps = this.world.gpsFromXZ(pos.x, pos.z);
+        const alt = Math.round(this.world.getAltitudeASL(pos.x, pos.z));
+        gpsEl.textContent = `${gps.lat.toFixed(5)}, ${gps.lon.toFixed(5)} · ${alt}m`;
+      }
       document.getElementById('street-name').textContent = this.world.getNearestStreet(pos.x, pos.z);
 
       const { landmark, distance } = this.world.getNearestLandmark(pos.x, pos.z);
@@ -719,7 +921,7 @@ class MulchenGame {
     const dt = Math.min(0.05, this.clock.getDelta());
     const elapsed = this.clock.elapsedTime;
 
-    const canMove = this.started && !this.paused && !this.mapUI.isOpen && !this.npcSystem.activeDialogue;
+    const canMove = this.started && !this.paused && !this.skinsOpen && !this.mapUI.isOpen && !this.npcSystem.activeDialogue;
 
     if (canMove) {
       if (this.activeCannon) {
@@ -779,13 +981,13 @@ class MulchenGame {
     if (this.started && !this.paused) {
       this.exploration.update(dt, elapsed, pos, {
         onDiscoverLandmark: (lm, count, total) => {
-          document.getElementById('discovered-badge').textContent = `🏛️ ${count} / ${total} Hitos`;
-          this.showToast(`🏛️ ¡Descubierto! ${lm.name}`);
+          document.getElementById('discovered-badge').textContent = `🏛 ${count} / ${total}`;
+          this.showToast(`¡DESCUBIERTO! ${lm.name}`);
           this.audio.playChime('discover');
         },
         onCollectStar: (star, count, total) => {
-          document.getElementById('stars-badge').textContent = `★ ${count} / ${total} Estrellas`;
-          this.showToast(`★ ¡Encontraste ${star.name}! (${count}/${total})`);
+          document.getElementById('stars-badge').textContent = `★ ${count} / ${total}`;
+          this.showToast(`★ ${star.name} (${count}/${total})`);
           this.audio.playChime('star');
         },
         onArriveWaypoint: (label) => {
@@ -821,6 +1023,16 @@ class MulchenGame {
     }
 
     this._updateCamera(dt, elapsed);
+
+    // On-demand shadow map refresh (avoids full 2048x2048 shadow pass every frame when static)
+    this._shadowTimer += dt;
+    const movedForShadow = pos.distanceToSquared(this._lastShadowPos) > 0.25;
+    if (movedForShadow || this._shadowTimer >= 0.05) {
+      this.renderer.shadowMap.needsUpdate = true;
+      this._lastShadowPos.copy(pos);
+      this._shadowTimer = 0;
+    }
+
     this.pipeline.render();
   }
 }

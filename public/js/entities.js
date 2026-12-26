@@ -4,6 +4,10 @@ import { addToonOutline, makeToonMaterial } from './systems/ToonShaderSystem.js'
 export class PlayerCharacter {
   constructor(scene) {
     this.group = new THREE.Group();
+    this.defaultMeshGroup = new THREE.Group();
+    this.skinContainer = new THREE.Group();
+    this.group.add(this.defaultMeshGroup, this.skinContainer);
+
     this.position = this.group.position;
     this.yaw = 0;
     this.vy = 0;
@@ -13,8 +17,48 @@ export class PlayerCharacter {
     this.isMoving = false;
     this.isSprinting = false;
 
+    this.skinSystem = null;
+    this.activeSkinId = 'default';
+    this.activeSkinRig = null;
+    this._skinReqId = 0;
+    this._elapsed = 0;
+
     this._buildMesh();
     scene.add(this.group);
+  }
+
+  async setSkin(skinId, skinSystem) {
+    this.skinSystem = skinSystem;
+    const reqId = ++this._skinReqId;
+
+    if (!skinId || skinId === 'default') {
+      this.skinContainer.clear();
+      this.activeSkinRig = null;
+      this.activeSkinId = 'default';
+      this.defaultMeshGroup.visible = true;
+      skinSystem.saveSkinId('default');
+      return skinSystem.getSkinMeta('default');
+    }
+
+    const rig = await skinSystem.loadSkinRig(skinId);
+    if (reqId !== this._skinReqId) return null; // superseded by newer request
+
+    this.skinContainer.clear();
+    if (rig) {
+      this.skinContainer.add(rig.root);
+      this.activeSkinRig = rig;
+      this.activeSkinId = skinId;
+      this.defaultMeshGroup.visible = false;
+      skinSystem.saveSkinId(skinId);
+      // Immediately apply idle pose so it never flashes in A-pose
+      skinSystem.animateRig(rig, 0.016, this._elapsed, {
+        isMoving: false,
+        isSprinting: false,
+        onGround: this.onGround,
+        walkCycle: this.walkCycle,
+      });
+    }
+    return skinSystem.getSkinMeta(skinId);
   }
 
   _buildMesh() {
@@ -30,23 +74,23 @@ export class PlayerCharacter {
     torso.position.y = 1.18;
     torso.castShadow = true;
     addToonOutline(torso, 1.07);
-    this.group.add(torso);
+    this.defaultMeshGroup.add(torso);
 
     const scarfMesh = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.14, 0.34), scarf);
     scarfMesh.position.y = 1.50;
     addToonOutline(scarfMesh, 1.07);
-    this.group.add(scarfMesh);
+    this.defaultMeshGroup.add(scarfMesh);
 
     const head = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.36, 0.35), skin);
     head.position.y = 1.74;
     head.castShadow = true;
     addToonOutline(head, 1.08);
-    this.group.add(head);
+    this.defaultMeshGroup.add(head);
 
     const hairCap = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.16, 0.38), hair);
     hairCap.position.set(0, 1.90, -0.02);
     addToonOutline(hairCap, 1.07);
-    this.group.add(hairCap);
+    this.defaultMeshGroup.add(hairCap);
 
     this.armL = new THREE.Group();
     this.armL.position.set(-0.35, 1.44, 0);
@@ -55,7 +99,7 @@ export class PlayerCharacter {
     armLMesh.castShadow = true;
     addToonOutline(armLMesh, 1.09);
     this.armL.add(armLMesh);
-    this.group.add(this.armL);
+    this.defaultMeshGroup.add(this.armL);
 
     this.armR = new THREE.Group();
     this.armR.position.set(0.35, 1.44, 0);
@@ -64,7 +108,7 @@ export class PlayerCharacter {
     armRMesh.castShadow = true;
     addToonOutline(armRMesh, 1.09);
     this.armR.add(armRMesh);
-    this.group.add(this.armR);
+    this.defaultMeshGroup.add(this.armR);
 
     this.legL = new THREE.Group();
     this.legL.position.set(-0.14, 0.84, 0);
@@ -75,7 +119,7 @@ export class PlayerCharacter {
     const shoeL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.30), boots);
     shoeL.position.set(0, -0.78, 0.04);
     this.legL.add(legLMesh, shoeL);
-    this.group.add(this.legL);
+    this.defaultMeshGroup.add(this.legL);
 
     this.legR = new THREE.Group();
     this.legR.position.set(0.14, 0.84, 0);
@@ -86,10 +130,11 @@ export class PlayerCharacter {
     const shoeR = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.30), boots);
     shoeR.position.set(0, -0.78, 0.04);
     this.legR.add(legRMesh, shoeR);
-    this.group.add(this.legR);
+    this.defaultMeshGroup.add(this.legR);
   }
 
   update(dt, keys, cameraYaw, world, traffic = null) {
+    this._elapsed += dt;
     let moveF = 0;
     let moveR = 0;
     if (keys.KeyW || keys.ArrowUp) moveF += 1;
@@ -167,6 +212,15 @@ export class PlayerCharacter {
       // Smoothly follow descending stair steps without bouncing
       this.position.y = groundY;
       this.vy = 0;
+    }
+
+    if (this.activeSkinRig && this.skinSystem) {
+      this.skinSystem.animateRig(this.activeSkinRig, dt, this._elapsed, {
+        isMoving: this.isMoving,
+        isSprinting: this.isSprinting,
+        onGround: this.onGround,
+        walkCycle: this.walkCycle,
+      });
     }
   }
 }

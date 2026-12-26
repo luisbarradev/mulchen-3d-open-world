@@ -150,6 +150,7 @@ export function createStylizedSkyDome() {
       uSunColor: { value: new THREE.Color('#ffe4c4') },
       uCloudCoverage: { value: 0.48 },
       uCloudBrightness: { value: 1.0 },
+      uNightFactor: { value: 0.0 },
     },
     vertexShader: `
       varying vec3 vDir;
@@ -167,6 +168,7 @@ export function createStylizedSkyDome() {
       uniform vec3 uSunColor;
       uniform float uCloudCoverage;
       uniform float uCloudBrightness;
+      uniform float uNightFactor;
       varying vec3 vDir;
 
       float hash(vec2 p) {
@@ -207,12 +209,28 @@ export function createStylizedSkyDome() {
         vec3 col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.24, h));
         col = mix(col, uTopColor, smoothstep(0.18, 0.78, h));
 
-        // 2. Solar Mie scattering glow + crisp solar disc
+        // 2. Solar Mie scattering glow + crisp solar disc (faded out at night)
+        float dayWeight = 1.0 - clamp(uNightFactor, 0.0, 1.0);
         float sunDot = max(dot(d, sunDir), 0.0);
-        float horizonGlow = pow(1.0 - h, 4.0) * (0.28 + 0.45 * pow(sunDot, 3.0));
-        float mie = pow(sunDot, 8.0) * 0.26 + pow(sunDot, 72.0) * 0.48;
-        float disc = smoothstep(0.9986, 0.99945, sunDot) * 1.35;
+        float horizonGlow = pow(1.0 - h, 4.0) * (0.28 + 0.45 * pow(sunDot, 3.0)) * dayWeight;
+        float mie = (pow(sunDot, 8.0) * 0.26 + pow(sunDot, 72.0) * 0.48) * dayWeight;
+        float disc = smoothstep(0.9986, 0.99945, sunDot) * 1.35 * dayWeight;
         col += uSunColor * (mie + disc + horizonGlow * 0.35);
+
+        // 2b. Crisp starry night sky + subtle moonlight glow (Spawn earth-modded night look)
+        if (uNightFactor > 0.02 && d.y > 0.04) {
+          vec2 starGrid = floor((d.xz / (d.y + 0.35)) * 180.0);
+          float starRand = hash(starGrid);
+          float twinkle = 0.72 + 0.28 * sin(uTime * 2.2 + starRand * 62.8);
+          float star = smoothstep(0.9945, 0.9995, starRand) * twinkle;
+          float starFade = smoothstep(0.04, 0.28, d.y);
+          vec3 starCol = mix(vec3(0.82, 0.90, 1.0), vec3(1.0, 0.94, 0.84), fract(starRand * 37.0));
+          col += starCol * star * starFade * uNightFactor * 1.35;
+
+          // Subtle moon halo
+          float moonDot = max(dot(d, normalize(vec3(-0.35, 0.48, -0.78))), 0.0);
+          col += vec3(0.55, 0.68, 0.92) * (pow(moonDot, 16.0) * 0.14 + smoothstep(0.9991, 0.9996, moonDot) * 0.9) * uNightFactor;
+        }
 
         // 3. Procedural multi-layer clouds (optimized 7 noise taps instead of 20)
         if (d.y > 0.012) {

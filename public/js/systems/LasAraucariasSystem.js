@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { getAssetLoader } from './AssetLoader.js';
 import { stylizeGLBMaterials } from './ToonShaderSystem.js';
 import { freezeStaticSubtree } from './MeshOptimizer.js';
 
@@ -189,7 +189,7 @@ export class LasAraucariasSystem {
 
     for (const part of parts) {
       const imesh = new THREE.InstancedMesh(part.geo, part.mat, lots.length);
-      imesh.castShadow = true;
+      imesh.castShadow = false;
       imesh.receiveShadow = true;
 
       for (let i = 0; i < lots.length; i++) {
@@ -215,7 +215,7 @@ export class LasAraucariasSystem {
   }
 
   async load() {
-    const loader = new GLTFLoader();
+    const loader = getAssetLoader();
     const [standardGltf, mansardGltf] = await Promise.all([
       loader.loadAsync('/models/casa_tipo_pareada_2p_estandar.glb'),
       loader.loadAsync('/models/casa_tipo_pareada_mansarda.glb'),
@@ -225,10 +225,18 @@ export class LasAraucariasSystem {
     this._buildInstancedArchetype(standardGltf.scene, standardLots);
     this._buildInstancedArchetype(mansardGltf.scene, mansardLots);
     freezeStaticSubtree(this.root);
+    this._bounds = new THREE.Box3().setFromObject(this.root);
 
     this.houseCount = standardLots.length + mansardLots.length;
     console.info(
       `[LasAraucariasSystem] Populated Calle Las Araucarias with ${this.houseCount} instanced paired homes (${standardLots.length} standard 2P + ${mansardLots.length} mansard).`
     );
+  }
+
+  update(focusPos) {
+    if (!focusPos || !this._bounds || this._bounds.isEmpty()) return;
+    const dx = Math.max(this._bounds.min.x - focusPos.x, 0, focusPos.x - this._bounds.max.x);
+    const dz = Math.max(this._bounds.min.z - focusPos.z, 0, focusPos.z - this._bounds.max.z);
+    this.root.visible = dx * dx + dz * dz <= 480 * 480;
   }
 }

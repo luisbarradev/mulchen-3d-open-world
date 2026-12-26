@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { getAssetLoader } from './AssetLoader.js';
 import { makeToonMaterial, stylizeGLBMaterials } from './ToonShaderSystem.js';
 import { mergeStaticModel, freezeStaticSubtree } from './MeshOptimizer.js';
 
@@ -169,17 +169,17 @@ export class CondominioRukanSystem {
     plazaMesh.receiveShadow = true;
     this.root.add(plazaMesh);
 
-    const trunkMat = makeToonMaterial({ color: '#7c4822' });
-    const leafMat = makeToonMaterial({ color: '#3b823f' });
-    const blossomMat = makeToonMaterial({ color: '#ff95ce' });
-    for (const [ox, oz, isPink] of [[-4, -4, false], [4, -4, true], [-4, 4, false], [4, 4, false]]) {
-      const tp = this._e1World(-53 + ox, -30 + oz);
-      const ty = this.world.getElevation(tp.x, tp.z);
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 2.8, 6), trunkMat);
-      trunk.position.set(tp.x, ty + 1.4, tp.z);
-      const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(1.9, 1), isPink ? blossomMat : leafMat);
-      crown.position.set(tp.x, ty + 3.6, tp.z);
-      this.root.add(trunk, crown);
+    if (this.world.treeSystem) {
+      for (const [ox, oz, isPink] of [[-4, -4, false], [4, -4, true], [-4, 4, false], [4, 4, false]]) {
+        const tp = this._e1World(-53 + ox, -30 + oz);
+        const ty = this.world.getElevation(tp.x, tp.z);
+        this.world.treeSystem.addTree(tp.x, ty, tp.z, {
+          height: 7.4,
+          kind: 'broadleaf',
+          blossom: isPink,
+        });
+      }
+      this.world.treeSystem.flush();
     }
 
     // 2. Portería Etapa 1 (at real entrance off Neruda: [-358.8, 1141.0], spanning the N-S entry road)
@@ -288,11 +288,11 @@ export class CondominioRukanSystem {
       this._addPanderetaSegment(a.x, a.z, b.x, b.z, h, panelMatrices, postMatrices, col);
     };
 
-    // --- 1. ETAPA 1 EXTERIOR PERIMETER PANDERETA (2.25m high, open ONLY at NW entrance x=-62..-54) ---
-    addSegE1(-50, -42.5, +85.5, -42.5); // North perimeter (along Neruda / Andrés Bello)
-    addSegE1(+85.5, -42.5, +85.5, +43.0); // East perimeter
+    // --- 1. ETAPA 1 EXTERIOR PERIMETER PANDERETA (2.25m high, open ONLY at NW entrance lx=-70..-60) ---
+    addSegE1(-50.0, -40.8, +85.5, -40.8); // North perimeter (meets entrance metal fence at lx=-50.0)
+    addSegE1(+85.5, -40.8, +85.5, +43.0); // East perimeter
     addSegE1(+85.5, +43.0, -70.0, +43.0); // South perimeter
-    addSegE1(-70.0, +43.0, -70.0, -42.5); // West perimeter (along entry road / J.J. Pérez back)
+    addSegE1(-70.0, +43.0, -70.0, -40.8); // West perimeter (west of entrance road, clear of carriageway)
 
     // --- 2. ETAPA 1 INTERIOR MEDIANERO PANDERETAS (1.9m high between lots — open front yards!) ---
     // North row side dividers (13 lots -> 12 dividers between back & front wall)
@@ -359,8 +359,8 @@ export class CondominioRukanSystem {
     this.root.add(panelsInst, postsInst);
 
     // --- 4. Entrance Frontage Black Metal Fence on 0.8m Concrete Base Wall (16 Pablo Neruda Street View!) ---
-    this._buildEntranceMetalFence(this._e1World(-69.5, -42.5), this._e1World(-65.5, -42.5));
-    this._buildEntranceMetalFence(this._e1World(-55.5, -42.5), this._e1World(-50.0, -42.5));
+    // Entrance road center is at lx=-65.4 (halfW=3.2m -> spans -68.6..-62.2), so keep gate gap WIDE OPEN (-70.0..-60.0)!
+    this._buildEntranceMetalFence(this._e1World(-60.0, -40.8), this._e1World(-50.0, -40.8));
   }
 
   _buildEntranceMetalFence(a, b) {
@@ -406,7 +406,7 @@ export class CondominioRukanSystem {
   async load() {
     this._buildEtapa1PlazaAndGates();
 
-    const loader = new GLTFLoader();
+    const loader = getAssetLoader();
     const [lengaGltf, coihueAGltf, coihueBGltf] = await Promise.all([
       loader.loadAsync('/models/rukan_lenga.glb?v=2'),
       loader.loadAsync('/models/rukan_coihue_a.glb?v=2'),

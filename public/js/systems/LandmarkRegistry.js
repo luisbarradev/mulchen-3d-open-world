@@ -28,13 +28,23 @@ export class LandmarkRegistry {
     const res = await fetch(url);
     const json = await res.json();
     this.entries = json.landmarks.map((lm) => {
-      const projected = this.geo.gpsToWorldXZ(lm.lat, lm.lon);
+      // Preserve calibrated world-space (x, z) from landmarks.json when present;
+      // fall back to projecting (lat, lon) only if x/z are omitted.
+      const hasWorldXZ = typeof lm.x === 'number' && typeof lm.z === 'number';
+      const utm = hasWorldXZ
+        ? this.geo.worldXZToUTM(lm.x, lm.z)
+        : this.geo.gpsToWorldXZ(lm.lat, lm.lon);
+      const x = hasWorldXZ ? lm.x : utm.x;
+      const z = hasWorldXZ ? lm.z : utm.z;
+      const gps = hasWorldXZ ? this.geo.worldXZToGPS(x, z) : { lat: lm.lat, lon: lm.lon };
       return {
         ...lm,
-        x: projected.x,
-        z: projected.z,
-        utmEasting: projected.easting,
-        utmNorthing: projected.northing,
+        x,
+        z,
+        lat: gps.lat,
+        lon: gps.lon,
+        utmEasting: utm.easting,
+        utmNorthing: utm.northing,
         discovered: false,
         loaded: false,
         meshRoot: null,

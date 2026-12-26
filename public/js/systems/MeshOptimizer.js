@@ -76,6 +76,38 @@ function flipGeometryWinding(geo) {
 }
 
 /**
+ * Converts any InterleavedBufferAttribute, normalized integer attribute
+ * (e.g. KHR_mesh_quantization Int16Array / Int8Array / Uint16Array from Meshopt),
+ * or non-Float32Array vertex attribute into a plain non-normalized Float32Array.
+ *
+ * CRITICAL: Must run BEFORE geo.applyMatrix4() — otherwise Three.js writes
+ * world-space floats back into a normalized Int16Array, causing integer wrap-around
+ * and severely deforming quantized GLB models (such as traffic cars).
+ */
+function dequantizeGeometry(geo) {
+  for (const attrName of Object.keys(geo.attributes)) {
+    const attr = geo.attributes[attrName];
+    if (
+      attr.isInterleavedBufferAttribute ||
+      attr.normalized ||
+      !(attr.array instanceof Float32Array)
+    ) {
+      const count = attr.count;
+      const itemSize = attr.itemSize;
+      const buf = new Float32Array(count * itemSize);
+      for (let i = 0; i < count; i++) {
+        buf[i * itemSize] = attr.getX(i);
+        if (itemSize > 1) buf[i * itemSize + 1] = attr.getY(i);
+        if (itemSize > 2) buf[i * itemSize + 2] = attr.getZ(i);
+        if (itemSize > 3) buf[i * itemSize + 3] = attr.getW(i);
+      }
+      geo.setAttribute(attrName, new THREE.BufferAttribute(buf, itemSize, false));
+    }
+  }
+  return geo;
+}
+
+/**
  * Normalizes a list of BufferGeometries so mergeGeometries() succeeds cleanly:
  * - Matching indexed / non-indexed state
  * - Identical attribute set (position, normal, and uv/color when needed)
@@ -167,6 +199,7 @@ export function mergeStaticModel(root, options = {}) {
     receiveShadow = true,
     freezeMatrices = true,
     filter = null,
+    disposeSource = filter === null,
   } = options;
 
   root.updateMatrixWorld(true);
@@ -205,7 +238,7 @@ export function mergeStaticModel(root, options = {}) {
     }
 
     relMatrix.multiplyMatrices(invRoot, child.matrixWorld);
-    const clonedGeo = child.geometry.clone();
+    const clonedGeo = dequantizeGeometry(child.geometry.clone());
     clonedGeo.applyMatrix4(relMatrix);
     if (relMatrix.determinant() < 0) {
       flipGeometryWinding(clonedGeo);
@@ -220,7 +253,11 @@ export function mergeStaticModel(root, options = {}) {
 
   for (const bucket of buckets.values()) {
     if (bucket.geos.length === 1) {
-      const mesh = new THREE.Mesh(bucket.geos[0], bucket.material);
+      const g = bucket.geos[0];
+      if (!g.attributes.normal) g.computeVertexNormals();
+      g.computeBoundingBox();
+      g.computeBoundingSphere();
+      const mesh = new THREE.Mesh(g, bucket.material);
       mesh.castShadow = bucket.castShadow;
       mesh.receiveShadow = bucket.receiveShadow;
       if (freezeMatrices) {
@@ -236,6 +273,7 @@ export function mergeStaticModel(root, options = {}) {
 
     if (mergedGeo) {
       for (const g of normalized) g.dispose();
+      mergedGeo.computeBoundingBox();
       mergedGeo.computeBoundingSphere();
       const mesh = new THREE.Mesh(mergedGeo, bucket.material);
       mesh.castShadow = bucket.castShadow;
@@ -269,6 +307,21 @@ export function mergeStaticModel(root, options = {}) {
       clone.updateMatrix();
     }
     mergedGroup.add(clone);
+  }
+
+  // Safely dispose cloned/stripped source geometries not referenced by mergedGroup
+  if (disposeSource) {
+    const keptGeos = new Set();
+    mergedGroup.traverse((obj) => {
+      if (obj.geometry) keptGeos.add(obj.geometry);
+    });
+    const toDispose = new Set();
+    root.traverse((obj) => {
+      if (obj.geometry && !keptGeos.has(obj.geometry)) {
+        toDispose.add(obj.geometry);
+      }
+    });
+    for (const geo of toDispose) geo.dispose();
   }
 
   return mergedGroup;

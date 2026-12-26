@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { getAssetLoader } from './AssetLoader.js';
 import { stylizeGLBMaterials } from './ToonShaderSystem.js';
 import { mergeStaticModel, freezeStaticSubtree } from './MeshOptimizer.js';
 
@@ -76,9 +76,9 @@ const HERO_LANDMARKS = [
     id: 'casa_esquina_chimenea_eckers_898',
     name: 'Casa Esquina Tradicional con Chimenea (898 C. Eckers)',
     glb: '/models/casa_esquina_chimenea_eckers_898.glb',
-    x: 315.04,
-    z: 487.54,
-    rotYDeg: 161.84, // South side facing North toward C. Eckers (esq. Pantoja)
+    x: 307.5,
+    z: 485.1,
+    rotYDeg: 161.84, // South side facing North toward C. Eckers (SW corner, clear of Pantoja)
     clearRadius: 11.5,
     halfW: 6.25,
     halfD: 6.75,
@@ -182,7 +182,11 @@ export class CalleEckersStreetSystem {
             const mx = cx + nx * depthMid;
             const mz = cz + nz * depthMid;
 
-            if (!this._isBlocked(cx, cz, halfW, placed) && !this._isBlocked(mx, mz, halfW, placed)) {
+            if (
+              !this._isBlocked(cx, cz, halfW, placed) &&
+              !this._isBlocked(mx, mz, halfW, placed) &&
+              !this.world.isFootprintOnDrivableRoad(cx, cz, halfW, depthMid, rotY, 0.7)
+            ) {
               const lot = {
                 x: cx,
                 z: cz,
@@ -315,7 +319,7 @@ export class CalleEckersStreetSystem {
   }
 
   async load() {
-    const loader = new GLTFLoader();
+    const loader = getAssetLoader();
     const { horizLots, vertLots } = this._buildArchetypeLots();
 
     await Promise.all([

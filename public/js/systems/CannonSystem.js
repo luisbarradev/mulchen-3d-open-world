@@ -138,6 +138,18 @@ export class CannonSystem {
       color: 0x1d1712, transparent: true, opacity: 0.55, depthWrite: false,
       polygonOffset: true, polygonOffsetFactor: -4,
     });
+
+    // Pre-allocate 2 pooled PointLights so firing/impacts NEVER add/remove lights
+    // (adding/removing lights at runtime forces Three.js to recompile every shader in the scene!)
+    this._flashLightPool = [
+      new THREE.PointLight(0xffb35c, 0, 30, 2),
+      new THREE.PointLight(0xffa040, 0, 30, 2),
+    ];
+    for (const l of this._flashLightPool) {
+      l.position.set(0, -1000, 0);
+      this.scene.add(l);
+    }
+    this._flashPoolCursor = 0;
   }
 
   // ---------- pose & queries ----------
@@ -252,9 +264,12 @@ export class CannonSystem {
   }
 
   _flash(pos, color, intensity, life, size) {
-    const light = new THREE.PointLight(color, intensity, 30, 2);
+    const light = this._flashLightPool[this._flashPoolCursor];
+    this._flashPoolCursor = (this._flashPoolCursor + 1) % this._flashLightPool.length;
+    light.color.setHex(color);
+    light.intensity = intensity;
     light.position.copy(pos);
-    this.scene.add(light);
+
     const spr = new THREE.Sprite(new THREE.SpriteMaterial({
       map: puffTexture(), color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
@@ -444,8 +459,8 @@ export class CannonSystem {
       f.age += dt;
       const t = f.age / f.life;
       if (t >= 1) {
-        this.scene.remove(f.light, f.spr);
-        f.light.dispose?.();
+        f.light.intensity = 0;
+        this.scene.remove(f.spr);
         f.spr.material.dispose();
         this.flashes.splice(i, 1);
         continue;

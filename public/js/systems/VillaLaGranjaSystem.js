@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { getAssetLoader } from './AssetLoader.js';
 import { stylizeGLBMaterials } from './ToonShaderSystem.js';
 import { freezeStaticSubtree } from './MeshOptimizer.js';
 
@@ -97,6 +97,7 @@ export class VillaLaGranjaSystem {
         const x = ax + ux * d + nx * setback;
         const z = az + uz * d + nz * setback;
         if (this._isInsideHeroManzana(x, z)) continue;
+        if (this.world.isBoxOnDrivableRoad?.(x - 4.0, x + 4.0, z - 4.0, z + 4.0, 0.5)) continue;
 
         // Avoid placing a house right on top of a nearby already-placed duplex
         let tooClose = false;
@@ -171,7 +172,7 @@ export class VillaLaGranjaSystem {
   }
 
   async load() {
-    const loader = new GLTFLoader();
+    const loader = getAssetLoader();
     const gltf = await loader.loadAsync('/models/casa_pareada_game.glb?v=2');
     const tpl = gltf.scene;
     stylizeGLBMaterials(tpl);

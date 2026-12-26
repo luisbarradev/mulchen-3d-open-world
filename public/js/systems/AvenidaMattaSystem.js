@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { getAssetLoader } from './AssetLoader.js';
 import { stylizeGLBMaterials } from './ToonShaderSystem.js';
 import { freezeStaticSubtree } from './MeshOptimizer.js';
 
@@ -207,7 +207,7 @@ export class AvenidaMattaSystem {
 
     for (const part of parts) {
       const imesh = new THREE.InstancedMesh(part.geo, part.mat, lots.length);
-      imesh.castShadow = true;
+      imesh.castShadow = false;
       imesh.receiveShadow = true;
 
       for (let i = 0; i < lots.length; i++) {
@@ -239,7 +239,7 @@ export class AvenidaMattaSystem {
   }
 
   async load() {
-    const loader = new GLTFLoader();
+    const loader = getAssetLoader();
     const [woodGltf, stuccoGltf] = await Promise.all([
       loader.loadAsync('/models/casa_tipo_madera_tablas_zinc.glb'),
       loader.loadAsync('/models/casa_tipo_albanileria_estuco_teja.glb'),
@@ -249,10 +249,18 @@ export class AvenidaMattaSystem {
     this._buildInstancedArchetype(woodGltf.scene, woodLots);
     this._buildInstancedArchetype(stuccoGltf.scene, stuccoLots);
     freezeStaticSubtree(this.root);
+    this._bounds = new THREE.Box3().setFromObject(this.root);
 
     this.houseCount = woodLots.length + stuccoLots.length;
     console.info(
       `[AvenidaMattaSystem] Populated Avenida Matta with ${this.houseCount} instanced homes (${woodLots.length} wood/zinc + ${stuccoLots.length} stucco/tile).`
     );
+  }
+
+  update(focusPos) {
+    if (!focusPos || !this._bounds || this._bounds.isEmpty()) return;
+    const dx = Math.max(this._bounds.min.x - focusPos.x, 0, focusPos.x - this._bounds.max.x);
+    const dz = Math.max(this._bounds.min.z - focusPos.z, 0, focusPos.z - this._bounds.max.z);
+    this.root.visible = dx * dx + dz * dz <= 480 * 480;
   }
 }

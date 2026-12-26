@@ -157,13 +157,18 @@ export class CerroConventoSystem {
     model.rotation.y = this.rot;
     model.updateMatrixWorld(true);
 
+    // Replace embedded low-poly trees on Cerro Convento with realistic instanced trees
+    if (world.treeSystem) {
+      world.treeSystem.replaceEmbeddedTreesInModel(model);
+    }
+
     // --- Walkable collider from the real stair / terrace geometry
     const collider = new WalkableCollider(2.0);
     const cannonParts = { Left: { cheeks: [], barrel: null }, Right: { cheeks: [], barrel: null } };
     let fountainJet = null;
 
     model.traverse((child) => {
-      if (!child.isMesh) return;
+      if (!child.isMesh || !child.visible) return;
       const n = (child.name || '').toLowerCase();
       child.castShadow = true;
       child.receiveShadow = true;

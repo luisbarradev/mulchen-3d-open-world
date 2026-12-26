@@ -52,6 +52,20 @@ export class MapUI {
     ctx.fillStyle = '#13161a';
     ctx.fillRect(0, 0, size, size);
 
+    // OSM Green Areas
+    const osmData = this.world.osmCity?.data;
+    if (osmData?.greenAreas?.length) {
+      ctx.fillStyle = 'rgba(66, 126, 68, 0.34)';
+      for (const area of osmData.greenAreas) {
+        if (!area.pts || area.pts.length < 3) continue;
+        ctx.beginPath();
+        ctx.moveTo(toSX(area.pts[0][0]), toSY(area.pts[0][1]));
+        for (let i = 1; i < area.pts.length; i++) ctx.lineTo(toSX(area.pts[i][0]), toSY(area.pts[i][1]));
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
     // Parks
     ctx.fillStyle = 'rgba(77, 150, 80, 0.42)';
     for (const park of md.parks || []) {
@@ -74,6 +88,22 @@ export class MapUI {
       ctx.moveTo(toSX(rv.pts[0][0]), toSY(rv.pts[0][1]));
       for (let i = 1; i < rv.pts.length; i++) ctx.lineTo(toSX(rv.pts[i][0]), toSY(rv.pts[i][1]));
       ctx.stroke();
+    }
+
+    // Real OpenStreetMap Building Footprints (5,418 real Mulchén buildings!)
+    if (osmData?.buildings?.length) {
+      ctx.fillStyle = '#262d38';
+      ctx.strokeStyle = '#343d4c';
+      ctx.lineWidth = 0.6;
+      for (const b of osmData.buildings) {
+        if (!b.pts || b.pts.length < 3) continue;
+        ctx.beginPath();
+        ctx.moveTo(toSX(b.pts[0][0]), toSY(b.pts[0][1]));
+        for (let i = 1; i < b.pts.length; i++) ctx.lineTo(toSX(b.pts[i][0]), toSY(b.pts[i][1]));
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
     }
 
     // Roads

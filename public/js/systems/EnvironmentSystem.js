@@ -65,6 +65,25 @@ export const TIME_PRESETS = [
     bloomStrength: 0.12,
     isNight: false,
   },
+  {
+    name: 'Noche estrellada',
+    top: '#060c18',
+    mid: '#0e192c',
+    horizon: '#1b283d',
+    fog: '#141e30',
+    sunColor: '#9ab8e8',
+    sunIntensity: 0.45,
+    sunAzimuth: 320,
+    sunElevation: 28,
+    hemiSky: '#263a5c',
+    hemiGround: '#12151c',
+    hemiIntensity: 0.36,
+    hdriIntensity: 0.18,
+    exposure: 1.08,
+    fogDensity: 0.00062,
+    bloomStrength: 0.38,
+    isNight: true,
+  },
 ];
 
 export const WEATHER_MODES = ['Despejado', 'Brisa', 'Lluvia Suave'];
@@ -319,14 +338,20 @@ export class EnvironmentSystem {
     this.sky.material.uniforms.uMidColor.value.set(p.mid);
     this.sky.material.uniforms.uHorizonColor.value.set(p.horizon);
     this.sky.material.uniforms.uSunColor.value.set(p.sunColor);
+    if (this.sky.material.uniforms.uNightFactor) {
+      this.sky.material.uniforms.uNightFactor.value = p.isNight ? 1.0 : 0.0;
+    }
 
-    const baseCoverage = p.name === 'Nublado realista' ? 0.78 : p.name === 'Mediodía duro' ? 0.42 : 0.52;
+    const baseCoverage = p.isNight ? 0.22 : p.name === 'Nublado realista' ? 0.78 : p.name === 'Mediodía duro' ? 0.42 : 0.52;
     const weatherBoost = this.weatherIndex === 2 ? 0.16 : this.weatherIndex === 1 ? 0.06 : 0.0;
     this.sky.material.uniforms.uCloudCoverage.value = Math.min(0.90, baseCoverage + weatherBoost);
-    this.sky.material.uniforms.uCloudBrightness.value = this.weatherIndex === 2 ? 0.72 : 1.0;
+    this.sky.material.uniforms.uCloudBrightness.value = p.isNight ? 0.18 : this.weatherIndex === 2 ? 0.72 : 1.0;
 
     if (this.cloudMat) {
-      if (this.weatherIndex === 2) {
+      if (p.isNight) {
+        this.cloudMat.color.set('#1f2c42');
+        this.cloudMat.opacity = 0.32;
+      } else if (this.weatherIndex === 2) {
         this.cloudMat.color.set('#b2bcc7');
         this.cloudMat.opacity = 0.82;
       } else if (p.name === 'Hora dorada') {

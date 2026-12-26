@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { getAssetLoader } from './systems/AssetLoader.js';
 import { GeographicCoordinateSystem } from './systems/GeographicCoordinateSystem.js';
 import { LandmarkRegistry, CATEGORY_COLORS } from './systems/LandmarkRegistry.js';
 import { CondominioRukanSystem } from './systems/CondominioRukanSystem.js';
@@ -13,6 +13,9 @@ import { CalleEckersStreetSystem } from './systems/CalleEckersStreetSystem.js';
 import { CalleJJPerezStreetSystem } from './systems/CalleJJPerezStreetSystem.js';
 import { CalleCondellStreetSystem } from './systems/CalleCondellStreetSystem.js';
 import { CerroConventoSystem } from './systems/CerroConventoSystem.js';
+import { OSMCitySystem } from './systems/OSMCitySystem.js';
+import { TreeSystem } from './systems/TreeSystem.js';
+import { updateBuildingWindowGlow } from './systems/PBRRenderPipeline.js';
 import {
   makeToonMaterial,
   stylizeGLBMaterials,
@@ -34,8 +37,13 @@ export class MulchenWorld {
     this.loadedCount = 0;
     this.colliders = new Map();
     this.cellSize = 40;
+    this.roadGrid = new Map();
+    this.roadCellSize = 40;
     this.namedRoadSegments = [];
     this.landmarkGroups = new Map();
+    this._beaconInst = null;
+    this._beaconMeta = [];
+    this._beaconDummy = new THREE.Object3D();
     this.waterMaterial = createStylizedWaterMaterial();
     this.swayCrowns = null;
     this.condominioRukan = null;
@@ -43,17 +51,21 @@ export class MulchenWorld {
     this.avenidaMatta = null;
     this.lasAraucarias = null;
     this.cerroConvento = null;
+    this.osmCity = null;
+    this.treeSystem = new TreeSystem(scene);
+    this.customModelBoxes = [];
     this.walkableColliders = [];
     this._lastFocus = null;
     this.onCerroConventoReady = null;
   }
 
   async init(onProgress) {
-    onProgress?.(10, 'Cargando coordenadas UTM 18S, red vial 1:1 y relieve DEM...');
+    onProgress?.(10, 'Cargando coordenadas UTM 18S, red vial 1:1, árboles realistas y relieve DEM...');
     const [mapRes, elevRes, landmarks] = await Promise.all([
       fetch('/data/mulchen_map.json').then((r) => r.json()),
       fetch('/data/elevation.json').then((r) => r.json()),
       this.registry.load('/data/landmarks.json'),
+      this.treeSystem.load(),
     ]);
     this.mapData = mapRes;
     this.elevData = elevRes;
@@ -71,11 +83,16 @@ export class MulchenWorld {
     onProgress?.(55, 'Construyendo 384 calles reales con veredas, soleras y luminarias...');
     this._buildParks();
     this._buildRoads();
+    this._buildRoadSpatialIndex();
 
     onProgress?.(78, 'Trazando 517 intersecciones y 1.772 pasos peatonales...');
     this._buildIntersectionsAndCrosswalks();
     // Plaza de Armas now loads as full 1:1 Blender GLB (plaza_de_armas_mulchen.glb)
     this._addCollider(-4.8, 4.8, -4.8, 4.8);
+
+    onProgress?.(86, 'Cargando mapa real de OpenStreetMap (huellas y áreas verdes)...');
+    this.osmCity = new OSMCitySystem(this.scene, this);
+    await this.osmCity.loadData();
 
     onProgress?.(92, 'Preparando 34 modelos 3D emblemáticos de Mulchén (incl. parques y plazas)...');
     this._buildLandmarkMarkers();
@@ -152,7 +169,206 @@ export class MulchenWorld {
     return out.set(hL - hR, 2 * eps, hD - hU).normalize();
   }
 
+  _buildRoadSpatialIndex() {
+    this.roadGrid.clear();
+    const DRIVABLE = new Set([
+      'motorway',
+      'secondary',
+      'tertiary',
+      'residential',
+      'living_street',
+      'unclassified',
+      'service',
+    ]);
+    const cs = this.roadCellSize;
+    for (const r of this.mapData?.roads || []) {
+      if (!DRIVABLE.has(r.type) || !r.pts || r.pts.length < 2) continue;
+      const halfW = (r.width || 7.5) * 0.5;
+      for (let i = 0; i < r.pts.length - 1; i++) {
+        const ax = r.pts[i][0], az = r.pts[i][1];
+        const bx = r.pts[i + 1][0], bz = r.pts[i + 1][1];
+        const seg = { ax, az, bx, bz, halfW, name: r.name || r.type };
+        const pad = halfW + 4;
+        const cx0 = Math.floor((Math.min(ax, bx) - pad) / cs);
+        const cx1 = Math.floor((Math.max(ax, bx) + pad) / cs);
+        const cz0 = Math.floor((Math.min(az, bz) - pad) / cs);
+        const cz1 = Math.floor((Math.max(az, bz) + pad) / cs);
+        for (let cx = cx0; cx <= cx1; cx++) {
+          for (let cz = cz0; cz <= cz1; cz++) {
+            const key = `${cx},${cz}`;
+            let arr = this.roadGrid.get(key);
+            if (!arr) {
+              arr = [];
+              this.roadGrid.set(key, arr);
+            }
+            arr.push(seg);
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Returns true if world point (x, z) is within `clearance` meters of any drivable road carriageway.
+   */
+  isPointOnDrivableRoad(x, z, clearance = 0.5) {
+    const cs = this.roadCellSize;
+    const cx0 = Math.floor((x - clearance - 6) / cs);
+    const cx1 = Math.floor((x + clearance + 6) / cs);
+    const cz0 = Math.floor((z - clearance - 6) / cs);
+    const cz1 = Math.floor((z + clearance + 6) / cs);
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const list = this.roadGrid.get(`${cx},${cz}`);
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const s = list[i];
+          const dx = s.bx - s.ax, dz = s.bz - s.az;
+          const lenSq = dx * dx + dz * dz || 1;
+          const t = Math.max(0, Math.min(1, ((x - s.ax) * dx + (z - s.az) * dz) / lenSq));
+          const px = s.ax + dx * t;
+          const pz = s.az + dz * t;
+          const lim = s.halfW + clearance;
+          if ((x - px) * (x - px) + (z - pz) * (z - pz) < lim * lim) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Exact 2D segment-to-AABB squared distance check against the road spatial grid.
+   * Guarantees zero large or diagonal colliders can ever straddle a drivable street
+   * between sample points.
+   */
+  _segmentIntersectsExpandedAABB(ax, az, bx, bz, minX, maxX, minZ, maxZ) {
+    // Quick slab reject
+    if (Math.max(ax, bx) < minX || Math.min(ax, bx) > maxX) return false;
+    if (Math.max(az, bz) < minZ || Math.min(az, bz) > maxZ) return false;
+    // Liang-Barsky parametric segment-AABB clip
+    const dx = bx - ax;
+    const dz = bz - az;
+    let t0 = 0;
+    let t1 = 1;
+    const clip = (p, q) => {
+      if (Math.abs(p) < 1e-9) return q >= 0;
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+      return true;
+    };
+    return (
+      clip(-dx, ax - minX) &&
+      clip(dx, maxX - ax) &&
+      clip(-dz, az - minZ) &&
+      clip(dz, maxZ - az)
+    );
+  }
+
+  /**
+   * Returns true if an axis-aligned box overlaps any drivable road carriageway (+ clearance).
+   */
+  isBoxOnDrivableRoad(minX, maxX, minZ, maxZ, clearance = 0.4) {
+    const cs = this.roadCellSize;
+    const pad = clearance + 6;
+    const cx0 = Math.floor((minX - pad) / cs);
+    const cx1 = Math.floor((maxX + pad) / cs);
+    const cz0 = Math.floor((minZ - pad) / cs);
+    const cz1 = Math.floor((maxZ + pad) / cs);
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const list = this.roadGrid.get(`${cx},${cz}`);
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const s = list[i];
+          const lim = s.halfW + clearance;
+          if (
+            this._segmentIntersectsExpandedAABB(
+              s.ax,
+              s.az,
+              s.bx,
+              s.bz,
+              minX - lim,
+              maxX + lim,
+              minZ - lim,
+              maxZ + lim
+            )
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns true if an oriented building footprint (front pivot at (x,z), width 2*halfW,
+   * extending -2*halfD along local -Z, rotated by rotY) overlaps any drivable road.
+   */
+  isFootprintOnDrivableRoad(x, z, halfW, halfD, rotY, clearance = 0.5) {
+    const cosR = Math.cos(rotY);
+    const sinR = Math.sin(rotY);
+    const samples = [
+      [0, 0],
+      [-halfW, 0], [halfW, 0],
+      [0, -halfD],
+      [-halfW, -halfD], [halfW, -halfD],
+      [-halfW, -halfD * 2], [halfW, -halfD * 2],
+      [0, -halfD * 2],
+    ];
+    for (let i = 0; i < samples.length; i++) {
+      const lx = samples[i][0];
+      const lz = samples[i][1];
+      const wx = x + lx * cosR + lz * sinR;
+      const wz = z - lx * sinR + lz * cosR;
+      if (this.isPointOnDrivableRoad(wx, wz, clearance)) return true;
+    }
+    return false;
+  }
+
   _addCollider(minX, maxX, minZ, maxZ) {
+    // Guard: never register an invisible obstacle inside a drivable street!
+    if (this.roadGrid.size > 0) {
+      const cx = (minX + maxX) * 0.5;
+      const cz = (minZ + maxZ) * 0.5;
+      // If the center itself sits on a drivable road, reject this collider completely
+      if (this.isPointOnDrivableRoad(cx, cz, 0.2)) return;
+
+      // Iteratively shrink edges that encroach on a drivable road (keeps sidewalks/buildings solid, streets 100% clear)
+      let x0 = minX, x1 = maxX, z0 = minZ, z1 = maxZ;
+      for (let iter = 0; iter < 5; iter++) {
+        if (!this.isBoxOnDrivableRoad(x0, x1, z0, z1, 0.35)) break;
+        const hx = (x1 - x0) * 0.5;
+        const hz = (z1 - z0) * 0.5;
+        if (hx < 0.8 || hz < 0.8) return;
+        // Shrink only the encroaching side(s) toward center
+        const midX = (x0 + x1) * 0.5;
+        const midZ = (z0 + z1) * 0.5;
+        const hitW = this.isPointOnDrivableRoad(x0, midZ, 0.35) || this.isPointOnDrivableRoad(x0, z0, 0.35) || this.isPointOnDrivableRoad(x0, z1, 0.35);
+        const hitE = this.isPointOnDrivableRoad(x1, midZ, 0.35) || this.isPointOnDrivableRoad(x1, z0, 0.35) || this.isPointOnDrivableRoad(x1, z1, 0.35);
+        const hitN = this.isPointOnDrivableRoad(midX, z0, 0.35) || this.isPointOnDrivableRoad(x0, z0, 0.35) || this.isPointOnDrivableRoad(x1, z0, 0.35);
+        const hitS = this.isPointOnDrivableRoad(midX, z1, 0.35) || this.isPointOnDrivableRoad(x0, z1, 0.35) || this.isPointOnDrivableRoad(x1, z1, 0.35);
+        if (hitW) x0 = Math.min(midX - 0.5, x0 + Math.max(1.2, hx * 0.35));
+        if (hitE) x1 = Math.max(midX + 0.5, x1 - Math.max(1.2, hx * 0.35));
+        if (hitN) z0 = Math.min(midZ - 0.5, z0 + Math.max(1.2, hz * 0.35));
+        if (hitS) z1 = Math.max(midZ + 0.5, z1 - Math.max(1.2, hz * 0.35));
+        if (!hitW && !hitE && !hitN && !hitS) {
+          x0 += hx * 0.25; x1 -= hx * 0.25;
+          z0 += hz * 0.25; z1 -= hz * 0.25;
+        }
+      }
+      if (this.isBoxOnDrivableRoad(x0, x1, z0, z1, 0.2)) return;
+      minX = x0; maxX = x1; minZ = z0; maxZ = z1;
+    }
+
     const box = { minX, maxX, minZ, maxZ };
     const cx0 = Math.floor(minX / this.cellSize);
     const cx1 = Math.floor(maxX / this.cellSize);
@@ -624,40 +840,21 @@ export class MulchenWorld {
     riverMesh.userData.noShadow = true;
     this.scene.add(riverMesh);
 
-    // 4. Instanced riparian tree belts along Río Bureo & Río Mulchén (603 trees, 2 draw calls!)
+    // 4. Instanced realistic riparian tree belts along Río Bureo & Río Mulchén
     const trees = this.mapData.riparianTrees || [];
-    if (trees.length) {
-      const trunkGeo = new THREE.CylinderGeometry(0.28, 0.45, 4.2, 6);
-      const crownGeo = new THREE.DodecahedronGeometry(3.6, 1);
-      const trunkMat = makeToonMaterial({ color: '#7c4822', bands: 3 });
-      const crownMat = makeToonMaterial({ color: '#ffffff', bands: 3 });
-      const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, trees.length);
-      const crowns = new THREE.InstancedMesh(crownGeo, crownMat, trees.length);
-      const palette = [
-        new THREE.Color('#2f7036'),
-        new THREE.Color('#3e8541'),
-        new THREE.Color('#255c2e'),
-        new THREE.Color('#4e944a'),
-      ];
-      const dummy = new THREE.Object3D();
+    if (trees.length && this.treeSystem) {
       for (let i = 0; i < trees.length; i++) {
         const [tx, tz] = trees[i];
         const ty = this.getElevation(tx, tz);
         const s = 0.85 + ((i * 13) % 10) * 0.06;
-        dummy.position.set(tx, ty + 2.0 * s, tz);
-        dummy.scale.set(s, s, s);
-        dummy.rotation.y = (i * 1.7) % 6.28;
-        dummy.updateMatrix();
-        trunks.setMatrixAt(i, dummy.matrix);
-
-        dummy.position.set(tx, ty + 5.5 * s, tz);
-        dummy.scale.set(s * 1.15, s * 1.3, s * 1.15);
-        dummy.updateMatrix();
-        crowns.setMatrixAt(i, dummy.matrix);
-        crowns.setColorAt(i, palette[i % palette.length]);
+        const height = 9.0 * s;
+        this.treeSystem.addTree(tx, ty, tz, {
+          height,
+          rotY: (i * 1.7) % 6.28,
+          kind: i % 3 === 0 ? 'broadleaf' : 'tall',
+        });
       }
-      if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
-      this.scene.add(trunks, crowns);
+      this.treeSystem.flush();
     }
   }
 
@@ -819,8 +1016,8 @@ export class MulchenWorld {
     };
 
     // Exact sRGB-matched concrete tone so intersection caps blend seamlessly into concrete slab roads
-    buildCaps(concreteCaps, '#9aa0a8', 0.062);
-    buildCaps(asphaltCaps, '#3b414b', 0.066);
+    buildCaps(concreteCaps, '#686e77', 0.056);
+    buildCaps(asphaltCaps, '#262b33', 0.062);
 
     const cws = this.mapData.crosswalks || [];
     if (cws.length) {
@@ -831,7 +1028,7 @@ export class MulchenWorld {
         transparent: true,
         depthWrite: false,
         polygonOffset: true,
-        polygonOffsetFactor: -3,
+        polygonOffsetFactor: -4,
       });
       const cwInst = new THREE.InstancedMesh(cwGeo, cwMat, cws.length);
       cwInst.userData.isGround = true;
@@ -845,7 +1042,7 @@ export class MulchenWorld {
 
       for (let i = 0; i < cws.length; i++) {
         const c = cws[i];
-        const y = this.getElevation(c.x, c.z) + 0.088;
+        const y = this.getElevation(c.x, c.z) + 0.115;
         slopeQ.setFromUnitVectors(up, this.getTerrainNormal(c.x, c.z));
         yawQ.setFromAxisAngle(up, Math.atan2(c.dx, c.dz));
         dummy.position.set(c.x, y, c.z);
@@ -1024,49 +1221,26 @@ export class MulchenWorld {
     fountainPillar.castShadow = true;
     g.add(fountainPillar);
 
-    // Stylized Wind Waker trees around Plaza de Armas (mix of lush green & GitHits cherry-blossom accents!)
-    const trunkMat = makeToonMaterial({ color: '#7c4822', bands: 3 });
-    const leafMat = makeToonMaterial({ color: '#ffffff', bands: 3 });
-    const treePositions = [];
-    for (let r = 20; r <= 38; r += 16) {
-      const count = r < 30 ? 8 : 14;
-      for (let i = 0; i < count; i++) {
-        const a = (i / count) * Math.PI * 2 + 0.28;
-        treePositions.push([Math.cos(a) * r, Math.sin(a) * r]);
+    // Realistic trees around Plaza de Armas (fallback if procedural plaza is ever called)
+    if (this.treeSystem) {
+      let idx = 0;
+      for (let r = 20; r <= 38; r += 16) {
+        const count = r < 30 ? 8 : 14;
+        for (let i = 0; i < count; i++, idx++) {
+          const a = (i / count) * Math.PI * 2 + 0.28;
+          const tx = Math.cos(a) * r;
+          const tz = Math.sin(a) * r;
+          const ty = this.getElevation(tx, tz);
+          const scale = 0.85 + ((idx * 17) % 10) * 0.04;
+          this.treeSystem.addTree(tx, ty, tz, {
+            height: 8.5 * scale,
+            kind: 'broadleaf',
+            blossom: idx % 6 === 0,
+          });
+        }
       }
+      this.treeSystem.flush();
     }
-
-    const trunkGeo = new THREE.CylinderGeometry(0.24, 0.38, 3.6, 7);
-    const crownGeo = new THREE.DodecahedronGeometry(2.7, 1);
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treePositions.length);
-    const crowns = new THREE.InstancedMesh(crownGeo, leafMat, treePositions.length);
-    trunks.castShadow = true;
-    crowns.castShadow = true;
-
-    const treePalette = [
-      new THREE.Color('#3d8c40'),
-      new THREE.Color('#4fa34d'),
-      new THREE.Color('#2f7836'),
-      new THREE.Color('#ff95ce'), // GitHits Primary spring blossom tree accent!
-    ];
-
-    const dummy = new THREE.Object3D();
-    treePositions.forEach(([tx, tz], idx) => {
-      const ty = this.getElevation(tx, tz);
-      const scale = 0.85 + ((idx * 17) % 10) * 0.04;
-      dummy.position.set(tx, ty + 1.8 * scale, tz);
-      dummy.scale.set(scale, scale, scale);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(idx, dummy.matrix);
-
-      dummy.position.set(tx, ty + 4.7 * scale, tz);
-      dummy.scale.set(scale * 1.12, scale * 1.25, scale * 1.12);
-      dummy.updateMatrix();
-      crowns.setMatrixAt(idx, dummy.matrix);
-      crowns.setColorAt(idx, treePalette[idx % 6 === 0 ? 3 : idx % 3]);
-    });
-    if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
-    g.add(trunks, crowns);
 
     // Plaza lampposts & benches
     const poleMat = makeToonMaterial({ color: '#21262d' });
@@ -1105,34 +1279,65 @@ export class MulchenWorld {
   }
 
   _buildLandmarkMarkers() {
-    for (const lm of this.landmarks) {
-      const col = new THREE.Color(CATEGORY_COLORS[lm.category] || '#ff72be');
+    const count = this.landmarks.length;
+    if (!count) return;
+
+    const beaconGeo = new THREE.OctahedronGeometry(1.4, 0);
+    const beaconMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const beaconInst = new THREE.InstancedMesh(beaconGeo, beaconMat, count);
+    beaconInst.name = 'landmark_beacons_instanced';
+    beaconInst.frustumCulled = false;
+    beaconInst.userData.noShadow = true;
+
+    const stemGeo = new THREE.CylinderGeometry(0.09, 0.09, 12, 6);
+    const stemMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.38,
+      depthWrite: false,
+    });
+    const stemInst = new THREE.InstancedMesh(stemGeo, stemMat, count);
+    stemInst.name = 'landmark_stems_instanced';
+    stemInst.frustumCulled = false;
+    stemInst.userData.noShadow = true;
+
+    const dummy = this._beaconDummy;
+    const col = new THREE.Color();
+    this._beaconMeta = [];
+
+    for (let i = 0; i < count; i++) {
+      const lm = this.landmarks[i];
+      col.set(CATEGORY_COLORS[lm.category] || '#ff72be');
       const baseY = this.getElevation(lm.x, lm.z);
-      const pinGroup = new THREE.Group();
-      pinGroup.position.set(lm.x, baseY, lm.z);
 
-      const beacon = new THREE.Mesh(
-        new THREE.OctahedronGeometry(1.4, 0),
-        new THREE.MeshBasicMaterial({ color: col })
-      );
-      beacon.position.y = 26;
-      pinGroup.add(beacon);
+      this._beaconMeta.push({ x: lm.x, baseY, z: lm.z });
 
-      const stem = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.09, 0.09, 12, 6),
-        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.38 })
-      );
-      stem.position.y = 20;
-      pinGroup.add(stem);
+      dummy.position.set(lm.x, baseY + 26, lm.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      beaconInst.setMatrixAt(i, dummy.matrix);
+      beaconInst.setColorAt(i, col);
 
-      pinGroup.userData.beacon = beacon;
-      this.scene.add(pinGroup);
-      this.landmarkGroups.set(lm.id, pinGroup);
+      dummy.position.set(lm.x, baseY + 20, lm.z);
+      dummy.updateMatrix();
+      stemInst.setMatrixAt(i, dummy.matrix);
+      stemInst.setColorAt(i, col);
     }
+
+    beaconInst.instanceMatrix.needsUpdate = true;
+    if (beaconInst.instanceColor) beaconInst.instanceColor.needsUpdate = true;
+    stemInst.instanceMatrix.needsUpdate = true;
+    if (stemInst.instanceColor) stemInst.instanceColor.needsUpdate = true;
+    stemInst.matrixAutoUpdate = false;
+    stemInst.updateMatrix();
+
+    this._beaconInst = beaconInst;
+    this.scene.add(beaconInst, stemInst);
   }
 
   async streamLandmarks(onUpdate) {
-    const loader = new GLTFLoader();
+    const loader = getAssetLoader();
     const ordered = [...this.landmarks].sort(
       (a, b) => a.priority - b.priority || Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z)
     );
@@ -1282,6 +1487,22 @@ export class MulchenWorld {
             child.receiveShadow = true;
           });
 
+          const groundY = this.getElevation(lm.x, lm.z);
+          const worldY = groundY + (lm.yOffset ?? 0.05);
+          const rotY = THREE.MathUtils.degToRad(lm.rotYDeg || 0);
+          const modelScale = lm.scale || 1.0;
+
+          // Replace embedded low-poly trees inside this Blender GLB with realistic GPU-instanced trees
+          if (this.treeSystem) {
+            this.treeSystem.replaceEmbeddedTreesInModel(model, {
+              x: lm.x,
+              y: worldY,
+              z: lm.z,
+              rotY,
+              scale: modelScale,
+            });
+          }
+
           // Merge static meshes by material (collapses hundreds/thousands of Blender draw calls to ~15-35!)
           const optimizedModel = mergeStaticModel(model, {
             castShadow: true,
@@ -1289,10 +1510,9 @@ export class MulchenWorld {
             freezeMatrices: true,
           });
 
-          const groundY = this.getElevation(lm.x, lm.z);
-          optimizedModel.position.set(lm.x, groundY + (lm.yOffset ?? 0.05), lm.z);
-          optimizedModel.rotation.y = THREE.MathUtils.degToRad(lm.rotYDeg || 0);
-          optimizedModel.scale.setScalar(lm.scale || 1.0);
+          optimizedModel.position.set(lm.x, worldY, lm.z);
+          optimizedModel.rotation.y = rotY;
+          optimizedModel.scale.setScalar(modelScale);
           freezeStaticSubtree(optimizedModel);
           this.scene.add(optimizedModel);
 
@@ -1301,8 +1521,38 @@ export class MulchenWorld {
           lm._shadowsEnabled = true;
 
           if (lm.category !== 'parque') {
-            const colR = Math.min(lm.radius * 0.36, 18);
-            this._addCollider(lm.x - colR, lm.x + colR, lm.z - colR, lm.z + colR);
+            // Derive collider from actual rendered model bounds (shrunk slightly & road-clipped by _addCollider)
+            optimizedModel.updateMatrixWorld(true);
+            const b = new THREE.Box3().setFromObject(optimizedModel);
+            const sx = (b.max.x - b.min.x) * 0.5;
+            const sz = (b.max.z - b.min.z) * 0.5;
+            if (isFinite(sx) && isFinite(sz) && sx > 1 && sz > 1) {
+              this.customModelBoxes.push({
+                minX: b.min.x,
+                maxX: b.max.x,
+                minZ: b.min.z,
+                maxZ: b.max.z,
+              });
+              const cx = (b.min.x + b.max.x) * 0.5;
+              const cz = (b.min.z + b.max.z) * 0.5;
+              const rx = Math.min(sx * 0.85, 22);
+              const rz = Math.min(sz * 0.85, 22);
+              this._addCollider(cx - rx, cx + rx, cz - rz, cz + rz);
+            } else {
+              const colR = Math.min(lm.radius * 0.36, 16);
+              this._addCollider(lm.x - colR, lm.x + colR, lm.z - colR, lm.z + colR);
+            }
+          } else {
+            optimizedModel.updateMatrixWorld(true);
+            const b = new THREE.Box3().setFromObject(optimizedModel);
+            if (isFinite(b.min.x) && isFinite(b.max.x)) {
+              this.customModelBoxes.push({
+                minX: b.min.x,
+                maxX: b.max.x,
+                minZ: b.min.z,
+                maxZ: b.max.z,
+              });
+            }
           }
 
           this.loadedCount++;
@@ -1354,6 +1604,12 @@ export class MulchenWorld {
     } catch (err) {
       console.warn('Failed to load CalleCondellStreetSystem:', err);
     }
+
+    // Build 3D OpenStreetMap background city ONLY AFTER all custom Blender models & streets are placed
+    // so our handcrafted Blender models ALWAYS have 100% priority with zero overlap!
+    if (this.osmCity) {
+      this.osmCity.build3D(this.customModelBoxes);
+    }
   }
 
   update(dt, elapsed, isNight, focusPos) {
@@ -1361,12 +1617,22 @@ export class MulchenWorld {
     if (this.cerroConvento) {
       this.cerroConvento.update(dt, elapsed, isNight, focusPos);
     }
-    for (const lm of this.landmarks) {
-      const group = this.landmarkGroups.get(lm.id);
-      if (group?.userData.beacon) {
-        group.userData.beacon.rotation.y += dt * 1.6;
-        group.userData.beacon.position.y = 26 + Math.sin(elapsed * 2.2) * 1.2;
+    if (this._beaconInst && this._beaconMeta.length) {
+      const rotY = elapsed * 1.6;
+      const bobY = 26 + Math.sin(elapsed * 2.2) * 1.2;
+      const dummy = this._beaconDummy;
+      dummy.rotation.set(0, rotY, 0);
+      dummy.scale.set(1, 1, 1);
+      for (let i = 0; i < this._beaconMeta.length; i++) {
+        const m = this._beaconMeta[i];
+        dummy.position.set(m.x, m.baseY + bobY, m.z);
+        dummy.updateMatrix();
+        this._beaconInst.setMatrixAt(i, dummy.matrix);
       }
+      this._beaconInst.instanceMatrix.needsUpdate = true;
+    }
+
+    for (const lm of this.landmarks) {
       // Distance-based LOD visibility & shadow culling for landmarks
       if (lm.meshRoot && focusPos) {
         const d = Math.hypot(focusPos.x - lm.x, focusPos.z - lm.z);
@@ -1407,8 +1673,29 @@ export class MulchenWorld {
     if (this.calleCondell) {
       this.calleCondell.update(focusPos);
     }
+    if (this.avenidaMatta) {
+      this.avenidaMatta.update(focusPos);
+    }
+    if (this.calleSalvo) {
+      this.calleSalvo.update(focusPos);
+    }
+    if (this.lasAraucarias) {
+      this.lasAraucarias.update(focusPos);
+    }
     if (this.lampBulbMat) {
-      this.lampBulbMat.emissiveIntensity = isNight ? 2.8 : 0.25;
+      this.lampBulbMat.emissiveIntensity = isNight ? 3.6 : 0.25;
+    }
+    if (this.treeSystem && focusPos) {
+      this.treeSystem.update(focusPos);
+    }
+    if (this.treeSystem && focusPos) {
+      this.treeSystem.update(focusPos);
+    }
+    if (this.osmCity) {
+      this.osmCity.update(dt, isNight, focusPos);
+      updateBuildingWindowGlow(this.osmCity._nightBlend);
+    } else {
+      updateBuildingWindowGlow(isNight ? 1.0 : 0.0);
     }
   }
 }

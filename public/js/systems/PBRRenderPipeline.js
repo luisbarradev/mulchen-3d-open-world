@@ -10,7 +10,19 @@ const DEFAULT_HDRI_URL =
   'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r174/examples/textures/equirectangular/venice_sunset_1k.hdr';
 
 const GLASS_RE = /glass|vidrio|ventana|window|windshield|cristal|glazing|pane/;
+const VEHICLE_GLASS_RE = /windshield|parabrisas|car_|auto_|vehicle|wheel|tire/;
 const METAL_RE = /metal|steel|acero|iron|hierro|chrome|cromo|alumin|pole|poste|lamp|reja|fence|rim|grille|baranda/;
+
+// Track glass/window materials on custom Blender buildings so they glow warmly at night!
+export const BUILDING_WINDOW_MATERIALS = new Set();
+
+export function updateBuildingWindowGlow(nightFactor) {
+  const intensity = nightFactor * 1.45;
+  for (const mat of BUILDING_WINDOW_MATERIALS) {
+    if (!mat) continue;
+    mat.emissiveIntensity = intensity;
+  }
+}
 const FOLIAGE_RE = /canopy|crown|leaf|leaves|follaje|foliage|tree|arbol|arbusto|bush|hedge|seto|araucaria|copa|pino/;
 const WOOD_RE = /trunk|tronco|wood|madera|bark|door|puerta|bench|banca/;
 const GROUND_RE = /terrain|ground|suelo|road|calle|asphalt|concrete_road|sidewalk|vereda|park|plaza_pad|crosswalk|intersection|riverbank|gravel|grass|pasto/;
@@ -83,6 +95,7 @@ function desaturateIfGarish(color, isFoliage = false) {
 export function auditSceneMaterials(root) {
   root.traverse((child) => {
     if (!child.isMesh) return;
+    if (child.userData?.skipPBRAudit) return;
 
     // Remove legacy cartoon inverted-hull outlines if any remain
     if (child.name === '__toon_outline__') {
@@ -203,6 +216,14 @@ export function auditSceneMaterials(root) {
         pbr.roughness = Math.min(pbr.roughness, 0.14);
         pbr.metalness = Math.min(Math.max(pbr.metalness, 0.05), 0.15);
         pbr.envMapIntensity = 1.35;
+        // Give architectural windows on custom Blender models warm interior glow at night
+        if (!VEHICLE_GLASS_RE.test(combined)) {
+          if (!pbr.emissive || pbr.emissive.getHex() === 0x000000) {
+            pbr.emissive = new THREE.Color('#ffcb7d');
+          }
+          pbr.emissiveIntensity = 0.0;
+          BUILDING_WINDOW_MATERIALS.add(pbr);
+        }
       } else if (isMetal) {
         pbr.metalness = pbr.metalnessMap ? Math.max(pbr.metalness, 0.7) : 0.75 + seed * 0.15;
         pbr.roughness = pbr.roughnessMap ? Math.max(pbr.roughness, 0.25) : 0.30 + seed * 0.18;
@@ -301,8 +322,8 @@ export class PBRRenderPipeline {
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(1, Math.floor(width * 0.5)), Math.max(1, Math.floor(height * 0.5))),
       this.params.bloomStrength,
-      0.32,
-      0.94
+      0.42,
+      0.92
     );
     this.composer.addPass(this.bloomPass);
 
@@ -331,7 +352,10 @@ export class PBRRenderPipeline {
       this.env.sunLight.shadow.map.dispose();
       this.env.sunLight.shadow.map = null;
     }
+    this.renderer.shadowMap.needsUpdate = true;
     this.resize(window.innerWidth, window.innerHeight);
+    // Re-sync bloom enabled state with active preset + new quality mode
+    this.applyPreset(this.params.preset);
   }
 
   _loadHDRI(url) {
@@ -412,12 +436,18 @@ export class PBRRenderPipeline {
     this.params.sunElevation = p.sunElevation;
     this.params.hdriIntensity = p.hdriIntensity;
     this.params.fogDensity = p.fogDensity;
-    this.params.bloomStrength = this.params.quality === 'Ultra' ? p.bloomStrength : 0.0;
+    // Equilibrado uses direct hardware MSAA during daytime (zero EffectComposer/Bloom overhead),
+    // enabling selective Bloom only at night (streetlamps & lit windows) or in Ultra mode.
+    const allowBloom =
+      this.params.quality === 'Ultra' ||
+      (this.params.quality === 'Equilibrado' && p.isNight);
+    this.params.bloomStrength = allowBloom ? p.bloomStrength : 0.0;
 
     this.renderer.toneMappingExposure = p.exposure;
     this.scene.environmentIntensity = p.hdriIntensity;
     this.bloomPass.strength = this.params.bloomStrength;
-    this.bloomPass.enabled = this.params.bloomStrength > 0.001;
+    this.bloomPass.enabled = allowBloom && this.params.bloomStrength > 0.001;
+    this.renderer.shadowMap.needsUpdate = true;
 
     if (this.gui) {
       this.gui.controllersRecursive().forEach((c) => c.updateDisplay());
@@ -426,11 +456,13 @@ export class PBRRenderPipeline {
 
   _initGUI() {
     this.gui = new GUI({ title: 'PBR & Atmósfera', width: 248 });
-    this.gui.domElement.style.top = 'auto';
-    this.gui.domElement.style.bottom = '68px';
-    this.gui.domElement.style.left = '14px';
+    this.gui.domElement.style.top = '18px';
+    this.gui.domElement.style.bottom = 'auto';
+    this.gui.domElement.style.left = '18px';
     this.gui.domElement.style.right = 'auto';
     this.gui.domElement.style.zIndex = '45';
+    this.gui.close();
+    this.gui.hide();
 
     const presetNames = this.env.getPresetNames();
     this.gui
@@ -455,6 +487,7 @@ export class PBRRenderPipeline {
       .name('Sol Azimut (°)')
       .onChange(() => {
         this.env.setSunAngles(this.params.sunAzimuth, this.params.sunElevation);
+        this.renderer.shadowMap.needsUpdate = true;
       });
 
     this.gui
@@ -462,6 +495,7 @@ export class PBRRenderPipeline {
       .name('Sol Elevación (°)')
       .onChange(() => {
         this.env.setSunAngles(this.params.sunAzimuth, this.params.sunElevation);
+        this.renderer.shadowMap.needsUpdate = true;
       });
 
     this.gui
@@ -479,7 +513,7 @@ export class PBRRenderPipeline {
       });
 
     this.gui
-      .add(this.params, 'bloomStrength', 0.0, 0.25, 0.01)
+      .add(this.params, 'bloomStrength', 0.0, 0.65, 0.01)
       .name('Fuerza Bloom')
       .onChange((v) => {
         this.bloomPass.strength = v;

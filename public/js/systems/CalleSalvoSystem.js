@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { getAssetLoader } from './AssetLoader.js';
 import { stylizeGLBMaterials } from './ToonShaderSystem.js';
 import { freezeStaticSubtree } from './MeshOptimizer.js';
 
@@ -94,7 +94,7 @@ export class CalleSalvoSystem {
     const junctions = this._collectOtherRoadEndpoints();
     const roads = (this.world.mapData?.roads || []).filter((r) => r.name === 'Salvo');
 
-    const isBlocked = (x, z, halfWidth) => {
+    const isBlocked = (x, z, halfWidth, rotY = 0) => {
       for (const zEx of exclusions) {
         if (Math.hypot(x - zEx.x, z - zEx.z) < zEx.r) return true;
       }
@@ -104,6 +104,7 @@ export class CalleSalvoSystem {
       for (const p of placed) {
         if (Math.hypot(x - p.x, z - p.z) < p.halfWidth + halfWidth + 1.4) return true;
       }
+      if (this.world.isFootprintOnDrivableRoad?.(x, z, halfWidth, 4.5, rotY, 0.7)) return true;
       return false;
     };
 
@@ -151,7 +152,7 @@ export class CalleSalvoSystem {
                 const du = d + u * unitW;
                 const x = ax + ux * du + nx * setback2P;
                 const z = az + uz * du + nz * setback2P;
-                if (isBlocked(x, z, 3.3)) {
+                if (isBlocked(x, z, 3.3, rotY)) {
                   clusterOk = false;
                   break;
                 }
@@ -176,7 +177,7 @@ export class CalleSalvoSystem {
             const setback1P = propLine + 2.1; // 2.0 m antejardín -> reja at property line
             const x = ax + ux * d + nx * setback1P;
             const z = az + uz * d + nz * setback1P;
-            if (!isBlocked(x, z, 4.4)) {
+            if (!isBlocked(x, z, 4.4, rotY)) {
               lots1P.push({
                 x,
                 z,
@@ -228,7 +229,7 @@ export class CalleSalvoSystem {
 
     for (const part of parts) {
       const im = new THREE.InstancedMesh(part.geo, part.mat, count);
-      im.castShadow = true;
+      im.castShadow = false;
       im.receiveShadow = true;
 
       for (let i = 0; i < count; i++) {
@@ -256,7 +257,7 @@ export class CalleSalvoSystem {
   }
 
   async load() {
-    const loader = new GLTFLoader();
+    const loader = getAssetLoader();
     const { lots1P, lots2P } = this._buildLots();
 
     const [c1, c2] = await Promise.all([
@@ -267,9 +268,17 @@ export class CalleSalvoSystem {
     this.house1PCount = c1;
     this.house2PCount = c2;
     freezeStaticSubtree(this.root);
+    this._bounds = new THREE.Box3().setFromObject(this.root);
 
     console.info(
       `[CalleSalvoSystem] Populated Calle Salvo with ${c1} 1-storey timber houses and ${c2} 2-storey row units`
     );
+  }
+
+  update(focusPos) {
+    if (!focusPos || !this._bounds || this._bounds.isEmpty()) return;
+    const dx = Math.max(this._bounds.min.x - focusPos.x, 0, focusPos.x - this._bounds.max.x);
+    const dz = Math.max(this._bounds.min.z - focusPos.z, 0, focusPos.z - this._bounds.max.z);
+    this.root.visible = dx * dx + dz * dz <= 480 * 480;
   }
 }

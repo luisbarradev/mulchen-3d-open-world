@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { getAssetLoader } from './AssetLoader.js';
 import { stylizeGLBMaterials } from './ToonShaderSystem.js';
 import { mergeStaticModel, freezeStaticSubtree } from './MeshOptimizer.js';
 
@@ -197,7 +197,8 @@ export class CalleLosCarreraSystem {
 
           if (
             this._isBlockedByLandmarkOrHero(cx, cz, halfW) ||
-            this._isBlockedByLandmarkOrHero(mx, mz, halfW)
+            this._isBlockedByLandmarkOrHero(mx, mz, halfW) ||
+            this.world.isFootprintOnDrivableRoad(cx, cz, halfW, depthMid, rotY, 0.7)
           ) {
             continue;
           }
@@ -320,7 +321,7 @@ export class CalleLosCarreraSystem {
   }
 
   async load() {
-    const loader = new GLTFLoader();
+    const loader = getAssetLoader();
     const { lots1p, lots2p } = this._buildArchetypeLots();
 
     await Promise.all([
